@@ -5995,7 +5995,23 @@ bool Bot::SpellOnTarget(
 			}
 		}
 
-		return Mob::SpellOnTarget(spell_id, spelltar);
+		// Custom (solo server): pass ALL parameters through. The old call
+		// Mob::SpellOnTarget(spell_id, spelltar) silently dropped resist_adjust,
+		// isproc, level_override and especially duration_override — quest
+		// ApplySpellBuff(spell, 1200) gave bots only the natural buff duration
+		// (Buffmaster: Spirit of the Panther fell off bots after 1 minute while
+		// clients kept it for 2 hours).
+		return Mob::SpellOnTarget(
+			spell_id,
+			spelltar,
+			reflect_effectiveness,
+			use_resist_adjust,
+			resist_adjust,
+			isproc,
+			level_override,
+			duration_override,
+			disable_buff_overwrite
+		);
 	}
 
 	return false;
