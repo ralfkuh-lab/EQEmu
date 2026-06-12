@@ -4554,6 +4554,28 @@ void Mob::CommonDamage(Mob* attacker, int64 &damage, const uint16 spell_id, cons
 		Mob* owner = attacker ? attacker->GetOwner() : nullptr;
 		if (attacker && owner && !attacker->IsBot()) {
 			//attacker is a pet, let pet owners see their pet's damage
+			// Custom (solo server): pet SPELL damage (weapon procs like Storm Blade
+			// Strike, pet nukes) produced no text at all — client owners only got the
+			// OP_Damage packet (the client renders no non-melee text from it) and
+			// bot-owned pets (owner = bot, not a client) nothing whatsoever. Emit the
+			// same HIT_NON_MELEE string the client/bot branch below uses, to all
+			// clients in range; source stays "<X>`s pet" so log parsers can roll the
+			// damage up to the owner.
+			if (!FromDamageShield && IsValidSpell(spell_id) && damage > 0 && !iBuffTic) {
+				char val1[20] = { 0 };
+				entity_list.FilteredMessageCloseString(
+					attacker, /* Sender */
+					false, /* Skip Sender */
+					RuleI(Range, SpellMessages),
+					Chat::NonMelee, /* 283 */
+					FilterSpellDamage, /* FilterType: 13 */
+					HIT_NON_MELEE, /* %1 hit %2 for %3 points of non-melee damage. */
+					0,
+					attacker->GetCleanName(), /* Message1 */
+					GetCleanName(), /* Message2 */
+					ConvertArray(damage, val1) /* Message3 */
+				);
+			}
 			if (owner->IsClient()) {
 				if (FromDamageShield && damage > 0) {
 					//special crap for spell damage, looks hackish to me
