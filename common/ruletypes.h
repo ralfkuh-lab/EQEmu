@@ -269,6 +269,7 @@ RULE_INT(Guild, TributeTimeRefreshInterval, 180000, "Time in ms to send all guil
 RULE_INT(Guild, TributePlatConversionRate, 10, "The conversion rate of platinum donations.  Default is 10 guild favor to 1 platinum.")
 RULE_BOOL(Guild, UseCharacterMaxLevelForGuildTributes, true, "Guild Tributes will adhere to Character:MaxLevel.  Default is true.")
 RULE_BOOL(Guild, EnableLFGuild, false, "Enable the LFGuild system (Requires queryserv)")
+RULE_INT(Guild, BankDepositPermission, 2, "Where a guild bank deposit lands. -1 = stock (deposit area, banker only). 0-3 = straight into the main area with this permission (0 banker only, 1 single member, 2 public if usable, 3 public); the deposit area takes it only when the main area is full. Solo-server default 2")
 RULE_CATEGORY_END()
 
 RULE_CATEGORY(Skills)

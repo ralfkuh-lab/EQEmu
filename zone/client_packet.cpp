@@ -7774,7 +7774,11 @@ void Client::Handle_OP_GuildBank(const EQApplicationPacket *app)
 			}
 
 			const auto cursor_item = cursor_item_inst->GetItem();
-			if (GuildBanks->IsAreaFull(GuildID(), GuildBankDepositArea)) {
+			// Solo server: a deposit goes straight to the main area with the rule's permission
+			const int  deposit_permission = RuleI(Guild, BankDepositPermission);
+			const bool to_main_area       = EQ::ValueWithin(deposit_permission, GuildBankBankerOnly, GuildBankPublic) &&
+				!GuildBanks->IsAreaFull(GuildID(), GuildBankMainArea);
+			if (!to_main_area && GuildBanks->IsAreaFull(GuildID(), GuildBankDepositArea)) {
 				MessageString(Chat::Red, GUILD_BANK_FULL);
 				GuildBankDepositAck(true, sentAction);
 				if (ClientVersion() >= EQ::versions::ClientVersion::RoF) {
@@ -7807,7 +7811,7 @@ void Client::Handle_OP_GuildBank(const EQApplicationPacket *app)
 
 			auto item        = GuildBankRepository::NewEntity();
 			item.guild_id    = GuildID();
-			item.area        = GuildBankDepositArea;
+			item.area        = to_main_area ? GuildBankMainArea : GuildBankDepositArea;
 			item.item_id     = cursor_item->ID;
 			item.quantity    = 1;
 			if (cursor_item_inst->GetCharges() > 0 || cursor_item_inst->IsStackable() || cursor_item->MaxCharges > 0) {
@@ -7815,7 +7819,7 @@ void Client::Handle_OP_GuildBank(const EQApplicationPacket *app)
 			}
 
 			item.donator     = GetCleanName();
-			item.permissions = GuildBankBankerOnly;
+			item.permissions = to_main_area ? deposit_permission : GuildBankBankerOnly;
 			if (cursor_item_inst->IsAugmented()) {
 				auto const augs       = cursor_item_inst->GetAugmentIDs();
 				item.augment_one_id   = augs.at(0);
