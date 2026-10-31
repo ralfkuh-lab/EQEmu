@@ -1395,28 +1395,6 @@ bool Bot::CanReceiveOriginXP() const
 
 // Leadership XP (20% off a leader's kill plus leadership points) is not modelled offline. It would apply to the origin
 // exactly when Client::IsLeadershipEXPOn() says so for the stand-in, so that is what is checked here, per kill.
-bool Bot::OriginLeadershipApplies(bool leadership_active)
-{
-	Experience::LeadershipRole role;
-	role.leadership_active = leadership_active;
-
-	if (auto* g = GetGroup()) {
-		role.group_leader = g->IsLeader(this);
-		role.group_count  = g->GroupCount();
-	}
-
-	if (auto* r = GetRaid()) {
-		role.in_raid          = true;
-		role.raid_leader      = r->IsLeader(GetName());
-		role.raid_count       = r->RaidCount();
-		role.raid_group_id    = r->GetGroup(GetName());
-		role.raid_group_leader = r->IsGroupLeader(GetName());
-		role.raid_group_count = role.raid_group_id <= 11 ? r->GroupCount(role.raid_group_id) : 0;
-	}
-
-	return Experience::LeadershipWouldApply(role);
-}
-
 void Bot::TellControllerXP(const std::string& text)
 {
 	LogError("Linked bot [{}] (origin [{}]): {}", GetCleanName(), m_origin_character_id, text);
@@ -1437,40 +1415,7 @@ BotOriginXP::Ledger::Hooks Bot::OriginXPHooks()
 	h.award = [this](uint64_t seq, const BotOriginXP::Ledger::Kill& kill) {
 		return BotOriginXP::AwardPrivate(
 			m_origin_character_id, m_origin_session, BotOriginState::HolderId(), seq,
-			[this, &kill](const Experience::StoredProgression& s, Database& tx_db) {
-				BotOriginXP::ComputeResult res;
-
-				// the level span of Group/Raid::SplitExp, with the origin's stored level
-				const int32 diff = s.level - kill.highest_level;
-				int32 max_diff   = -(s.level * 15 / 10 - s.level);
-				if (max_diff > -5) {
-					max_diff = -5;
-				}
-
-				if (diff < max_diff) {   // outside the level span: the sequence is consumed, the profile stays
-					res.kind  = BotOriginXP::ComputeResult::Kind::Award;
-					res.award = Experience::KillAward{.after = s, .levels_before = s.level};
-					return res;
-				}
-
-				if (Experience::LeadershipConApplies(kill.con) && OriginLeadershipApplies(s.leadership_active)) {
-					res.kind = BotOriginXP::ComputeResult::Kind::Skip;
-					return res;
-				}
-
-				const uint64 cap   = (s.level + 3) * (s.level + 3) * 75 * 35 / 10;
-				const uint64 share = cap < kill.pool ? cap : kill.pool;
-
-				float exp_mod = 1.0f, aa_mod = 1.0f;
-				if (RuleB(Character, EnableCharacterEXPMods) &&
-					!BotOriginXP::ReadCharacterModifiers(tx_db, m_origin_character_id, zone->GetZoneID(), zone->GetInstanceVersion(), exp_mod, aa_mod)) {
-					return res;   // Kind::Error: nothing is committed
-				}
-
-				res.kind  = BotOriginXP::ComputeResult::Kind::Award;
-				res.award = Experience::AwardKill(s, KillZoneContext(s.level, exp_mod, aa_mod), share, kill.con, [&s](uint16 l) { return Experience::ExpForLevel(l, s.base_race, s.class_id); });
-				return res;
-			}
+			[this, &kill](const Experience::StoredProgression& s, Database& tx_db) { return BotOriginXP::ComputeKill(kill, m_origin_character_id, s, tx_db); }
 		);
 	};
 
@@ -1482,7 +1427,44 @@ BotOriginXP::Ledger::Hooks Bot::OriginXPHooks()
 // of the award, inside its transaction, so a queued award is correct even if an earlier one levelled the origin.
 void Bot::QueueOriginXP(uint64 pool, uint8 highest_level, uint8 conlevel)
 {
-	m_xp_ledger.Queue({pool, highest_level, conlevel}, OriginXPHooks());
+	BotOriginXP::Ledger::Kill kill;
+	kill.pool          = pool;
+	kill.highest_level = highest_level;
+	kill.con           = conlevel;
+
+	// the stand-in's roles and the zone's XP context as they are at this kill; booking may happen much later
+	if (auto* g = GetGroup()) {
+		kill.role.group_leader = g->IsLeader(this);
+		kill.role.group_count  = g->GroupCount();
+	}
+
+	if (auto* r = GetRaid()) {
+		kill.role.in_raid           = true;
+		kill.role.raid_leader       = r->IsLeader(GetName());
+		kill.role.raid_count        = r->RaidCount();
+		kill.role.raid_group_id     = r->GetGroup(GetName());
+		kill.role.raid_group_leader = r->IsGroupLeader(GetName());
+		kill.role.raid_group_count  = kill.role.raid_group_id <= 11 ? r->GroupCount(kill.role.raid_group_id) : 0;
+	}
+
+	kill.zone_exp_multiplier = zone->newzone_data.zone_exp_multiplier;
+	kill.hotzone             = zone->IsHotzone();
+	kill.zone_id             = zone->GetZoneID();
+	kill.instance_version    = zone->GetInstanceVersion();
+	kill.character_mods      = RuleB(Character, EnableCharacterEXPMods);
+
+	if (RuleB(Zone, LevelBasedEXPMods)) {
+		auto table = std::make_shared<std::vector<std::pair<float, float>>>(128, std::pair<float, float>{0.0f, 0.0f});
+		for (const auto& [level, mod] : zone->level_exp_mod) {
+			if (level < table->size()) {
+				(*table)[level] = {mod.ExpMod, mod.AAExpMod};
+			}
+		}
+		kill.level_mods    = true;
+		kill.level_exp_mod = table;
+	}
+
+	m_xp_ledger.Queue(kill, OriginXPHooks());
 }
 
 bool Bot::ProcessOriginXP()
@@ -1501,16 +1483,17 @@ bool Bot::FlushOriginXP()
 // leaves it pending (the ledger retries): nothing counts as done because a read returned 0.
 bool Bot::RebuildToOriginLevel(uint8 target)
 {
-	if (GetLevel() != target) {
+	if (GetLevel() != target || m_xp_stats_pending) {
 		if (!GetBotOwner()) {
 			return false;
 		}
 
 		const uint8 old_level = GetLevel();
+		m_xp_stats_pending    = true;
 
 		if (target > old_level) {
 			parse->EventBot(EVENT_LEVEL_UP, this, nullptr, std::to_string(target - old_level), 0);
-		} else {
+		} else if (target < old_level) {
 			parse->EventBot(EVENT_LEVEL_DOWN, this, nullptr, std::to_string(old_level - target), 0);
 		}
 
@@ -1518,7 +1501,8 @@ bool Bot::RebuildToOriginLevel(uint8 target)
 		CalcBotStats(false);
 		m_origin_level_hint = 0;
 
-		if (GetLevel() != target) {
+		// the purchased AAs are part of "rebuilt": a failed read keeps the old ranks and the rebuild stays pending
+		if (GetLevel() != target || !m_aa_load_ok) {
 			return false;
 		}
 
@@ -1536,6 +1520,7 @@ bool Bot::RebuildToOriginLevel(uint8 target)
 			r->UpdateLevel(GetName(), target);
 		}
 
+		m_xp_stats_pending  = false;
 		m_xp_spells_pending = true;
 	}
 
@@ -1602,24 +1587,38 @@ bool Bot::OriginAllowsSpell(uint16 spell_id) const
 }
 
 void Bot::LoadAAs() {
-	aa_ranks.clear();
+	m_aa_load_ok = true;
 
 	if (IsLinkedBot()) {
-		// the origin's purchased ranks replace the automatic grant; charges AAs stay locked in bot mode
-		for (const auto& e : CharacterAlternateAbilitiesRepository::GetWhere(database, fmt::format("`id` = {}", m_origin_character_id))) {
-			auto rank = zone->GetAlternateAdvancementRank(e.aa_id);
+		// the origin's purchased ranks replace the automatic grant; charges AAs stay locked in bot mode.
+		// Raw read: the repository turns an SQL error into an empty list, which would wipe every rank. The ranks in use
+		// are only replaced after a successful read.
+		auto aa_rows = database.QueryDatabase(fmt::format("SELECT `aa_id`, `aa_value` FROM `character_alternate_abilities` WHERE `id` = {}", m_origin_character_id));
+		if (!aa_rows.Success()) {
+			m_aa_load_ok = false;
+			LogError("Linked bot [{}]: the purchased AAs of origin [{}] could not be read (error {}: {}), the ranks in use are kept", GetCleanName(), m_origin_character_id, aa_rows.ErrorNumber(), aa_rows.ErrorMessage());
+			return;
+		}
+
+		aa_ranks.clear();
+		for (auto row : aa_rows) {
+			const uint32 aa_id    = Strings::ToUnsignedInt(row[0]);
+			const uint32 aa_value = Strings::ToUnsignedInt(row[1]);
+			auto rank = zone->GetAlternateAdvancementRank(aa_id);
 			if (!rank || !rank->base_ability || rank->base_ability->charges > 0) {
 				continue;
 			}
 
-			rank = rank->base_ability->GetRankByPointsSpent(e.aa_value);
+			rank = rank->base_ability->GetRankByPointsSpent(aa_value);
 			if (rank && rank->level_req <= GetLevel() && CanUseAlternateAdvancementRank(rank)) {
-				SetAA(e.aa_id, e.aa_value);
+				SetAA(aa_id, aa_value);
 			}
 		}
 
 		return;
 	}
+
+	aa_ranks.clear();
 
 	int id = 0;
 	int points = 0;
@@ -3948,10 +3947,19 @@ void Bot::ReleaseOriginReservation(bool final_save_ok)
 		return;
 	}
 
-	// unbooked XP shares must be booked before the character is handed back; if that is not possible it stays locked
-	if (final_save_ok && !FlushOriginXP()) {
-		final_save_ok = false;
-		TellControllerXP(fmt::format("{} XP share(s) could not be booked for the origin character: it stays locked until recovery (see zone log)", m_xp_ledger.Pending()));
+	// unbooked XP shares must be booked before the character is handed back; if that is not possible the ledger OUTLIVES
+	// the bot (zone loop, BotOriginXP::ProcessOrphans) and the character stays reserved until the shares are booked
+	if (!FlushOriginXP()) {
+		if (final_save_ok) {
+			TellControllerXP(fmt::format("{} XP share(s) could not be booked yet: the origin character stays reserved and they are booked in the background (see zone log)", m_xp_ledger.Pending()));
+			BotOriginXP::AdoptOrphan(m_origin_character_id, m_origin_session, std::move(m_xp_ledger));
+			m_xp_ledger = BotOriginXP::Ledger{};
+		} else {
+			LogError("Linked bot [{}]: {} XP share(s) of origin [{}] are lost: the bot is removed after a failed final save and the origin stays locked", GetCleanName(), m_xp_ledger.Pending(), m_origin_character_id);
+		}
+
+		m_origin_session = 0;
+		return;
 	}
 
 	if (!final_save_ok) {

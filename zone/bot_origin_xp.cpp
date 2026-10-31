@@ -1,11 +1,13 @@
 #include "zone/bot_origin_xp.h"
 
+#include "common/bot_origin_state.h"
 #include "common/database.h"
 #include "common/eqemu_config.h"
 #include "common/eqemu_logsys.h"
 #include "common/strings.h"
 
 #include <fmt/format.h>
+#include <map>
 #include <memory>
 
 namespace {
@@ -117,8 +119,19 @@ bool BotOriginXP::ReadCharacterModifiers(Database &tx_db, uint32_t origin_id, ui
 	return true;
 }
 
+namespace { Database *g_forced_connection = nullptr; }
+
+void BotOriginXP::UseConnection(Database *db)
+{
+	g_forced_connection = db;
+}
+
 Database *BotOriginXP::Connection()
 {
+	if (g_forced_connection) {
+		return g_forced_connection;   // tests
+	}
+
 	static std::unique_ptr<Database> db;
 	if (db && db->GetStatus() == DBcore::Connected) {
 		return db.get();
@@ -287,24 +300,44 @@ BotOriginXP::Outcome BotOriginXP::Award(
 bool BotOriginXP::Ledger::Queue(const Kill &kill, const Hooks &h)
 {
 	if (m_queue.size() >= kMaxQueued) {
-		if (!m_overflow) {
-			m_overflow = true;
-			h.tell(fmt::format("{} unbooked XP shares are waiting, further kills are NOT booked until the database recovers", kMaxQueued));
-		}
+		Process(h);   // drain first: the bound must never drop a kill that could still be booked
+	}
+
+	if (m_queue.size() >= kMaxQueued) {
+		h.tell(fmt::format("{} unbooked XP shares are waiting: this kill is NOT booked (hard bound)", kMaxQueued));
 		return false;
 	}
 
 	m_queue.push_back(kill);
+
+	if (m_queue.size() == kWarnQueued && !m_overflow) {
+		m_overflow = true;
+		h.tell(fmt::format("{} unbooked XP shares are waiting for the database", kWarnQueued));
+	}
+
 	Process(h);
 
 	return true;
 }
 
-bool BotOriginXP::Ledger::Process(const Hooks &h)
+void BotOriginXP::Ledger::RunRebuild(const Hooks &h)
 {
-	if (m_rebuild_level && h.rebuild(m_rebuild_level)) {
+	if (!m_rebuild_level || m_rebuilding) {
+		return;   // a hook of the running rebuild called back in: the outer rebuild finishes it
+	}
+
+	m_rebuilding = true;
+	const bool done = h.rebuild(m_rebuild_level);
+	m_rebuilding = false;
+
+	if (done) {
 		m_rebuild_level = 0;
 	}
+}
+
+bool BotOriginXP::Ledger::Process(const Hooks &h)
+{
+	RunRebuild(h);
 
 	while (!m_queue.empty() && !m_off) {
 		if (!m_seq_known) {
@@ -321,8 +354,6 @@ bool BotOriginXP::Ledger::Process(const Hooks &h)
 		if (!Book(m_queue.front(), h)) {
 			return false;
 		}
-
-		m_queue.pop_front();
 	}
 
 	if (m_queue.empty()) {
@@ -333,7 +364,8 @@ bool BotOriginXP::Ledger::Process(const Hooks &h)
 	return m_queue.empty() && !m_rebuild_level;
 }
 
-// One share, one transaction. true: done with it (booked, replayed or deliberately skipped).
+// One share, one transaction. true: done with it (booked, replayed or deliberately skipped) and REMOVED from the queue
+// before any hook runs: a hook (a level event that camps the bot) may re-enter the ledger and must not see this share.
 bool BotOriginXP::Ledger::Book(const Kill &kill, const Hooks &h)
 {
 	const uint64_t seq = m_seq + 1;
@@ -341,13 +373,17 @@ bool BotOriginXP::Ledger::Book(const Kill &kill, const Hooks &h)
 
 	switch (out.status) {
 		case Status::Ok:
-		case Status::Replay:
-			m_seq  = seq;
-			m_told = false;
-			h.booked(kill, out, seq);
+		case Status::Replay: {
+			const Kill done = kill;   // `kill` refers to the queue front
+			m_seq           = seq;
+			m_told          = false;
+			m_queue.pop_front();
+			h.booked(done, out, seq);
 			Committed(out.award.after.level, h);
 			return true;
+		}
 		case Status::Skipped:
+			m_queue.pop_front();
 			h.tell("leadership XP applies to the origin as group/raid leader and is not supported for a linked bot: this kill's XP is not booked");
 			return true;
 		case Status::Refused:
@@ -367,9 +403,7 @@ bool BotOriginXP::Ledger::Book(const Kill &kill, const Hooks &h)
 void BotOriginXP::Ledger::Committed(uint8_t level, const Hooks &h)
 {
 	m_rebuild_level = level;
-	if (h.rebuild(level)) {
-		m_rebuild_level = 0;
-	}
+	RunRebuild(h);
 }
 
 bool BotOriginXP::Ledger::Flush(const Hooks &h)
@@ -378,4 +412,108 @@ bool BotOriginXP::Ledger::Flush(const Hooks &h)
 	}
 
 	return m_queue.empty() || m_off;
+}
+
+BotOriginXP::ComputeResult BotOriginXP::ComputeKill(const Ledger::Kill &kill, uint32_t origin_id, const Experience::StoredProgression &s, Database &tx_db)
+{
+	ComputeResult res;
+
+	// the level span of Group/Raid::SplitExp, with the origin's stored level
+	const int32 diff = s.level - kill.highest_level;
+	int32 max_diff   = -(s.level * 15 / 10 - s.level);
+	if (max_diff > -5) {
+		max_diff = -5;
+	}
+
+	if (diff < max_diff) {   // outside the level span: the sequence is consumed, the profile stays
+		res.kind  = ComputeResult::Kind::Award;
+		res.award = Experience::KillAward{.after = s, .levels_before = s.level};
+		return res;
+	}
+
+	auto role = kill.role;   // the roles of the kill, not of the moment of booking
+	role.leadership_active = s.leadership_active;
+	if (Experience::LeadershipConApplies(kill.con) && Experience::LeadershipWouldApply(role)) {
+		res.kind = ComputeResult::Kind::Skip;
+		return res;
+	}
+
+	const uint64 cap   = (s.level + 3) * (s.level + 3) * 75 * 35 / 10;
+	const uint64 share = cap < kill.pool ? cap : kill.pool;
+
+	float exp_mod = 1.0f, aa_mod = 1.0f;
+	if (kill.character_mods && !ReadCharacterModifiers(tx_db, origin_id, kill.zone_id, kill.instance_version, exp_mod, aa_mod)) {
+		return res;   // Kind::Error: nothing is committed
+	}
+
+	Experience::ZoneContext z{};
+	z.zone_exp_multiplier = kill.zone_exp_multiplier;
+	z.hotzone             = kill.hotzone;
+	if (kill.level_mods && kill.level_exp_mod && s.level < kill.level_exp_mod->size()) {
+		z.level_exp_mod    = (*kill.level_exp_mod)[s.level].first;
+		z.level_aa_exp_mod = (*kill.level_exp_mod)[s.level].second;
+	}
+	if (kill.character_mods) {
+		z.character_exp_mod    = exp_mod;
+		z.character_aa_exp_mod = aa_mod;
+	}
+
+	res.kind  = ComputeResult::Kind::Award;
+	res.award = Experience::AwardKill(s, z, share, kill.con, [&s](uint16 l) { return Experience::ExpForLevel(l, s.base_race, s.class_id); });
+	return res;
+}
+
+namespace {
+
+struct Orphan {
+	uint64_t                session;
+	BotOriginXP::Ledger     ledger;
+};
+
+std::map<uint32_t, Orphan> g_orphans;
+
+BotOriginXP::Ledger::Hooks OrphanHooks(Database &main_db, uint32_t origin_id, uint64_t session)
+{
+	BotOriginXP::Ledger::Hooks h;
+	h.read_sequence = [&main_db, origin_id, session](uint64_t &seq) { return BotOriginXP::ReadSequence(main_db, origin_id, session, seq); };
+	h.rebuild       = [](uint8_t) { return true; };   // the bot is gone: nothing to rebuild
+	h.tell          = [origin_id](const std::string &t) { LogError("orphaned XP ledger of origin [{}]: {}", origin_id, t); };
+	h.booked        = [origin_id](const BotOriginXP::Ledger::Kill &k, const BotOriginXP::Outcome &o, uint64_t seq) {
+		LogInfo("orphaned XP ledger of origin [{}]: seq {} pool {} -> exp {} level {}", origin_id, seq, k.pool, o.award.after.exp, o.award.after.level);
+	};
+	h.award = [origin_id, session](uint64_t seq, const BotOriginXP::Ledger::Kill &kill) {
+		return BotOriginXP::AwardPrivate(origin_id, session, BotOriginState::HolderId(), seq,
+			[origin_id, &kill](const Experience::StoredProgression &s, Database &tx_db) { return BotOriginXP::ComputeKill(kill, origin_id, s, tx_db); });
+	};
+	return h;
+}
+
+}
+
+void BotOriginXP::AdoptOrphan(uint32_t origin_id, uint64_t session, Ledger &&ledger)
+{
+	LogError("XP ledger of origin [{}] outlives its bot with {} unbooked share(s): the character stays reserved until they are booked", origin_id, ledger.Pending());
+	g_orphans[origin_id] = Orphan{session, std::move(ledger)};
+}
+
+void BotOriginXP::ProcessOrphans(Database &main_db)
+{
+	for (auto it = g_orphans.begin(); it != g_orphans.end();) {
+		auto &o = it->second;
+		o.ledger.Flush(OrphanHooks(main_db, it->first, o.session));
+
+		if (o.ledger.Persisted() || o.ledger.IsOff()) {
+			if (o.ledger.Persisted() && !BotOriginState::ReleaseBot(main_db, it->first, o.session, false)) {
+				LogError("orphaned XP ledger of origin [{}]: booked, but the release of bot_origin_state failed", it->first);
+			}
+			it = g_orphans.erase(it);
+		} else {
+			++it;
+		}
+	}
+}
+
+size_t BotOriginXP::OrphanCount()
+{
+	return g_orphans.size();
 }

@@ -447,7 +447,6 @@ public:
 	void QueueOriginXP(uint64 pool, uint8 highest_level, uint8 conlevel);
 	bool ProcessOriginXP();
 	bool FlushOriginXP();
-	bool OriginLeadershipApplies(bool leadership_active);
 	void LoadOriginSpells();
 	void AddSpellToBotList(
 		int16 iPriority,
@@ -1190,6 +1189,8 @@ private:
 	void TellControllerXP(const std::string& text);
 	BotOriginXP::Ledger m_xp_ledger;   // queued kill shares, sequence, pending rebuild (zone/bot_origin_xp.h)
 	bool m_xp_spells_pending = false;
+	bool m_xp_stats_pending = false;    // CalcBotStats (incl. the AA read) has not completed for the committed level
+	bool m_aa_load_ok = true;           // the last LoadAAs read succeeded
 	uint8 m_origin_level_hint = 0;     // see GetOriginLevel
 	bool m_origin_spells_ok = true;    // the last LoadOriginSpells read succeeded
 	Timer m_xp_retry_timer{5000};

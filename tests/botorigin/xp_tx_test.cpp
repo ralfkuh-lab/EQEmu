@@ -14,6 +14,8 @@
 #include "common/rulesys.h"
 #include "common/strings.h"
 #include "zone/bot_origin_xp.h"
+#include "common/bot_origin_state.h"
+#include "common/features.h"
 #include "zone/experience.h"
 #include <fmt/format.h>
 
@@ -312,11 +314,96 @@ int main(int argc, char **argv)
 		CHECK(led.Process(rig.hooks()) && Q1(chk2, "SELECT last_xp_seq FROM bot_origin_state") == "1", "R2: booked once the sequence is readable");
 	}
 
-	// queue bound: the 501st share is refused loudly
+	// F2: the old 500 bound is gone: 600 kills during an outage are all kept and booked afterwards
 	{
 		Reset(chk2); Database d; connect(d); Rig rig{d}; BotOriginXP::Ledger led; rig.fail_awards = true;
-		bool all = true; for (size_t i = 0; i < BotOriginXP::Ledger::kMaxQueued; i++) all = all && led.Queue({1, 50, 0xFF}, rig.hooks());
-		CHECK(all && !led.Queue({1, 50, 0xFF}, rig.hooks()) && led.Pending() == BotOriginXP::Ledger::kMaxQueued, "queue is bounded and says so");
+		bool all = true; for (int i = 0; i < 600; i++) all = all && led.Queue({1000, 50, 0xFF}, rig.hooks());
+		CHECK(all && led.Pending() == 600, "F2: 600 shares kept during the outage (no drop at 500)");
+		rig.fail_awards = false;
+		CHECK(led.Process(rig.hooks()) && Q1(chk2, "SELECT last_xp_seq FROM bot_origin_state") == "600", "F2: all 600 booked afterwards");
+	}
+
+	// F1: a rebuild hook that calls back into the ledger (a level event camping the bot) books nothing twice
+	{
+		Reset(chk2); Database d; connect(d); Rig rig{d}; BotOriginXP::Ledger led;
+		auto h = rig.hooks();
+		int reentered = 0; bool inner_flush = false;
+		h.rebuild = [&](uint8_t level) { reentered++; rig.last_rebuilt = level; inner_flush = led.Flush(rig.hooks()); led.Queue({1000, 50, 0xFF}, rig.hooks()); return true; };
+		led.Queue({900'000'000, 50, 0xFF}, h);   // levels up -> rebuild -> re-enters Flush and Queue
+		CHECK(reentered >= 1, "F1: the rebuild hook ran");
+		CHECK(Q1(chk2, "SELECT last_xp_seq FROM bot_origin_state") == std::to_string(rig.booked.size()), "F1: sequence == number of booked shares (no kill committed twice)");
+		CHECK(rig.booked.size() == 2 && rig.booked[0].first == 1 && rig.booked[1].first == 2, "F1: exactly the two kills, sequences 1 and 2");
+		CHECK(inner_flush && led.Pending() == 0, "F1: queue consistent after the re-entrant call");
+		// two kills queued, the first one's rebuild camps (Flush) while the second is still queued: booked once each
+		Reset(chk2); Rig rig2{d}; BotOriginXP::Ledger led2; rig2.fail_awards = true;
+		led2.Queue({900'000'000, 50, 0xFF}, rig2.hooks()); led2.Queue({1000, 50, 0xFF}, rig2.hooks());
+		rig2.fail_awards = false;
+		auto h2 = rig2.hooks(); h2.rebuild = [&](uint8_t) { led2.Flush(rig2.hooks()); return true; };
+		CHECK(led2.Process(h2) && led2.Pending() == 0 && Q1(chk2, "SELECT last_xp_seq FROM bot_origin_state") == "2" && rig2.booked.size() == 2, "F1: re-entrant Flush from the rebuild: exactly two commits");
+	}
+
+	// F2: a ledger outliving its bot (camp/zoning/death with an unbookable queue) keeps booking and then releases
+	{
+		Reset(chk2); Database d, main_db; connect(d); connect(main_db);
+		BotOriginXP::UseConnection(&d);
+		BotOriginXP::Ledger led; Rig rig{d}; rig.fail_awards = true;
+		for (int i = 0; i < 3; i++) led.Queue({900'000'000, 50, 0xFF}, rig.hooks());
+		CHECK(!led.Flush(rig.hooks()), "F2: the bot's flush fails -> its ledger is handed on");
+		Exec(chk2, fmt::format("UPDATE bot_origin_state SET holder_id={}", (unsigned long long)BotOriginState::HolderId()));   // orphans act as this process
+		BotOriginXP::AdoptOrphan(ORIGIN, SESSION, std::move(led));
+		CHECK(BotOriginXP::OrphanCount() == 1 && Q1(chk2, "SELECT mode FROM bot_origin_state") == "bot", "F2: reservation still held while orphaned");
+		// the connection is unusable: stays
+		Database dead; BotOriginXP::UseConnection(&dead);
+		BotOriginXP::ProcessOrphans(main_db);
+		CHECK(BotOriginXP::OrphanCount() == 1 && Q1(chk2, "SELECT mode FROM bot_origin_state") == "bot" && Q1(chk2, "SELECT last_xp_seq FROM bot_origin_state") == "0", "F2: no connection -> nothing booked, still reserved");
+		BotOriginXP::UseConnection(&d);
+		BotOriginXP::ProcessOrphans(main_db);
+		CHECK(BotOriginXP::OrphanCount() == 0 && Q1(chk2, "SELECT last_xp_seq FROM bot_origin_state") == "3", "F2: recovery books all three shares");
+		CHECK(Q1(chk2, "SELECT mode FROM bot_origin_state") == "idle", "F2: and then releases the character");
+		BotOriginXP::UseConnection(nullptr);
+	}
+
+	// F3: a share is booked with the context of the KILL, not of the moment of booking
+	{
+		Reset(chk2); Database d; connect(d);
+		BotOriginXP::Ledger::Kill k; k.pool = 40'000'000; k.highest_level = 50; k.con = ConsiderColor::White;
+		auto stored = [&]() { auto r = chk2.QueryDatabase(fmt::format("SELECT level, level2, race, class, exp, exp_enabled, aa_exp, aa_points, aa_points_spent, e_percent_to_aa, points, leadership_exp_on FROM character_data WHERE id={}", ORIGIN)); Experience::StoredProgression s{}; auto row = r.begin(); s.level = Strings::ToUnsignedInt(row[0]); s.level2 = Strings::ToUnsignedInt(row[1]); s.base_race = Strings::ToUnsignedInt(row[2]); s.class_id = Strings::ToUnsignedInt(row[3]); s.exp = Strings::ToUnsignedInt(row[4]); s.exp_enabled = true; s.aa_exp = Strings::ToUnsignedInt(row[6]); s.aa_points = Strings::ToUnsignedInt(row[7]); s.aa_points_spent = Strings::ToUnsignedInt(row[8]); s.per_aa = Strings::ToUnsignedInt(row[9]); s.points = Strings::ToUnsignedInt(row[10]); s.leadership_active = Strings::ToInt(row[11]) != 0; return s; };
+		auto exp_after = [&](const BotOriginXP::Ledger::Kill &kk) { auto r = BotOriginXP::ComputeKill(kk, ORIGIN, stored(), d); return r.kind == BotOriginXP::ComputeResult::Kind::Award ? (long long)r.award.after.exp : -1LL; };
+		const long long plain = exp_after(k);
+		auto k2 = k; k2.zone_exp_multiplier = 2.0f;
+		CHECK(exp_after(k2) > plain, "F3: the zone XP multiplier of the kill is used");
+		auto k3 = k; k3.hotzone = true;
+		CHECK(exp_after(k3) != plain, "F3: the hotzone flag of the kill is used");
+		auto k4 = k; k4.level_mods = true; k4.level_exp_mod = std::make_shared<std::vector<std::pair<float, float>>>(128, std::pair<float, float>{0.5f, 1.0f});
+		RuleManager::Instance()->SetRule("Zone:LevelBasedEXPMods", "true");
+		CHECK(exp_after(k4) < plain, "F3: the level XP modifier table of the kill is used");
+		RuleManager::Instance()->ResetRules();
+		// frozen leadership role: a leader of 6 with leadership ON in the profile is refused; the same kill with no role is booked,
+		// whatever the bot's roles are at booking time
+		Exec(chk2, fmt::format("UPDATE character_data SET leadership_exp_on=1 WHERE id={}", ORIGIN));
+		auto k5 = k; k5.role.group_leader = true; k5.role.group_count = 6;
+		CHECK(BotOriginXP::ComputeKill(k5, ORIGIN, stored(), d).kind == BotOriginXP::ComputeResult::Kind::Skip, "F3/R5: frozen leader role + leadership ON -> refused (decided with the roles of the kill)");
+		CHECK(BotOriginXP::ComputeKill(k, ORIGIN, stored(), d).kind == BotOriginXP::ComputeResult::Kind::Award, "F3: no leader role at the kill -> booked");
+		Exec(chk2, fmt::format("UPDATE character_data SET leadership_exp_on=0 WHERE id={}", ORIGIN));
+		CHECK(BotOriginXP::ComputeKill(k5, ORIGIN, stored(), d).kind == BotOriginXP::ComputeResult::Kind::Award, "F3/R5: leader with leadership OFF keeps its XP");
+		// character modifiers are read for the kill's zone, and an unreadable table is an error
+		auto k6 = k; k6.character_mods = true; k6.zone_id = 25;
+		RuleManager::Instance()->SetRule("Character:EnableCharacterEXPMods", "true");
+		Exec(admin, "DROP TABLE IF EXISTS character_exp_modifiers");
+		Database d3; connect(d3);
+		CHECK(BotOriginXP::ComputeKill(k6, ORIGIN, stored(), d3).kind == BotOriginXP::ComputeResult::Kind::Error, "F3/R3: modifier table unreadable -> Error");
+		RuleManager::Instance()->ResetRules();
+	}
+
+	// F4: the rebuild is "done" only when the hook says so; a persistence flush does not wait for it, an active bot does
+	{
+		Reset(chk2); Database d; connect(d); Rig rig{d}; BotOriginXP::Ledger led;
+		int fails = 2; auto h = rig.hooks(); h.rebuild = [&](uint8_t level) { rig.rebuild_calls++; if (fails-- > 0) return false; rig.last_rebuilt = level; return true; };
+		led.Queue({900'000'000, 50, 0xFF}, h);
+		CHECK(led.Persisted() && led.NeedsWork() && rig.last_rebuilt == 0, "F4: booked, the (AA) rebuild failed -> not done");
+		CHECK(led.Flush(h) , "F4: a bot that is being removed only needs persistence");
+		led.Process(h); led.Process(h);
+		CHECK(!led.NeedsWork() && rig.last_rebuilt > 50, "F4: retried until the rebuild really succeeded");
 	}
 
 	// R5: the leadership decision as a table (Client::IsLeadershipEXPOn): a leader role alone must not lose XP

@@ -5,7 +5,10 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 class Database;
 
@@ -60,7 +63,21 @@ Outcome Award(Database &db, uint32_t origin_id, uint64_t session, uint64_t holde
 // everything it needs comes in through Hooks, so the same code runs in the zone and in the scratch-DB test.
 class Ledger {
 public:
-	struct Kill { uint64_t pool; uint8_t highest_level; uint8_t con; };
+	// Everything an award needs from the moment of the kill. A queued share is booked later, possibly after the bot left
+	// its group or the zone state changed: nothing here is read again from the live fight when it is finally booked.
+	struct Kill {
+		uint64_t pool = 0;                 // the member's share before the level cap
+		uint8_t  highest_level = 0;        // the group's highest level at the kill
+		uint8_t  con = 0xFF;               // the group con
+		Experience::LeadershipRole role{}; // the stand-in's group/raid roles at the kill (leadership_active is filled in the transaction)
+		float    zone_exp_multiplier = 1.0f;
+		bool     hotzone = false;
+		bool     level_mods = false;       // Zone:LevelBasedEXPMods: level_exp_mod / level_aa_exp_mod hold [level] = {exp, aa}
+		std::shared_ptr<const std::vector<std::pair<float, float>>> level_exp_mod;
+		bool     character_mods = false;   // Character:EnableCharacterEXPMods: read the origin's modifier row for this zone
+		uint32_t zone_id = 0;
+		int16_t  instance_version = 0;
+	};
 
 	struct Hooks {
 		std::function<bool(uint64_t &last_seq)> read_sequence;                   // BotOriginXP::ReadSequence
@@ -70,14 +87,19 @@ public:
 		std::function<void(const Kill &, const Outcome &, uint64_t seq)> booked; // log line for a committed share
 	};
 
-	static constexpr size_t kMaxQueued = 500;
+	// Memory bound only (16 shares per kB): a database that is down this long has bigger problems. A warning is given at
+	// kWarnQueued. Before the hard bound is reached the queue is drained first, so it is not a way to drop a kill.
+	static constexpr size_t kWarnQueued = 500;
+	static constexpr size_t kMaxQueued  = 100000;
 
-	// Every share is kept until it is booked. false: the queue is full and the share was NOT kept (told once).
+	// Every share is kept until it is booked. false: the hard bound is reached and the share was NOT kept (told).
 	bool Queue(const Kill &kill, const Hooks &h);
 	// Books the queued shares in order, the first failure stops it. true: nothing left to book and rebuilt.
 	bool Process(const Hooks &h);
-	// Before the character is handed back (camp/zoning/death): tries hard; false = shares are left, do not release.
+	// Before the character is handed back (camp/zoning/death): tries hard. true = every share is PERSISTED (a rebuild that
+	// is still pending does not matter for a bot that is being removed); false = shares are left, do not release.
 	bool Flush(const Hooks &h);
+	bool Persisted() const { return m_queue.empty(); }
 
 	size_t Pending() const { return m_queue.size(); }
 	bool   IsOff() const { return m_off; }
@@ -87,6 +109,9 @@ public:
 private:
 	bool Book(const Kill &kill, const Hooks &h);
 	void Committed(uint8_t level, const Hooks &h);
+	void RunRebuild(const Hooks &h);
+
+	bool m_rebuilding = false;    // a rebuild hook is running (it may call back into the ledger: camp from a level event)
 
 	std::deque<Kill> m_queue;
 	uint64_t m_seq = 0;
@@ -97,8 +122,22 @@ private:
 	uint8_t m_rebuild_level = 0;  // committed origin level the bot is not fully rebuilt to yet
 };
 
+// The compute step of an award for a frozen Kill: level span, kill cap, leadership refusal (frozen roles + the origin's
+// own switch), character modifiers on the transaction connection, then Experience::AwardKill. Shared by the bot and by
+// orphaned ledgers, so a share is booked the same way whether or not its bot is still around.
+ComputeResult ComputeKill(const Ledger::Kill &kill, uint32_t origin_id, const Experience::StoredProgression &s, Database &tx_db);
+
+// Ledgers of bots that were removed (camp, zoning, death) while shares were still unbooked. The reservation stays held
+// (the origin stays locked), the ledger keeps booking from the zone loop and releases the character once it is empty.
+void AdoptOrphan(uint32_t origin_id, uint64_t session, Ledger &&ledger);
+void ProcessOrphans(Database &main_db);
+size_t OrphanCount();
+
 // The zone's XP award on its private connection (Award + one fresh connection when the idle one had died before BEGIN).
 Outcome AwardPrivate(uint32_t origin_id, uint64_t session, uint64_t holder, uint64_t seq, const ComputeFn &compute);
+
+// Tests: use this connection instead of opening the configured one.
+void UseConnection(Database *db);
 
 // The zone's private XP connection (same credentials as the main one), opened on first use; nullptr when it fails.
 Database *Connection();

@@ -731,6 +731,16 @@ void Group::SplitExp(ExpSource exp_source, const uint64 exp, Mob* other) {
 		return;
 	}
 
+	// linked bots with unresolved XP (an unconfirmed level-up) are settled first, so the group's highest level and con
+	// below are not taken from a stale bot level; if the database does not answer this stays as it is (documented)
+	if (RuleB(Bots, LinkedBotXP)) {
+		for (const auto& m : members) {
+			if (m && m->IsBot() && m->CastToBot()->CanReceiveOriginXP()) {
+				m->CastToBot()->ProcessOriginXP();
+			}
+		}
+	}
+
 	auto       group_experience = exp;
 	const auto highest_level    = GetHighestLevel();
 
@@ -842,6 +852,17 @@ void Raid::SplitExp(ExpSource exp_source, const uint64 exp, Mob* other) {
 	const auto member_count = RaidCount();
 	if (!member_count) {
 		return;
+	}
+
+	if (RuleB(Bots, LinkedBotXP)) {   // see Group::SplitExp
+		for (const auto& m : members) {
+			if (m.is_bot) {
+				auto* b = entity_list.GetBotByBotName(m.member_name);
+				if (b && b->CanReceiveOriginXP()) {
+					b->ProcessOriginXP();
+				}
+			}
+		}
 	}
 
 	auto       raid_experience = exp;

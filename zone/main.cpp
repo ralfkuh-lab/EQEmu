@@ -37,6 +37,7 @@
 #include "common/spdat.h"
 #include "common/strings.h"
 #include "common/timer.h"
+#include "zone/bot_origin_xp.h"
 #include "zone/api_service.h"
 #include "zone/bot_command.h"
 #include "zone/command.h"
@@ -604,6 +605,12 @@ int main(int argc, char **argv)
 				entity_list.MobProcess();
 				entity_list.BeaconProcess();
 				entity_list.EncounterProcess();
+
+				// nS-botorigin5: XP shares of removed linked bots that are still being booked (every 5 s)
+				static Timer orphan_xp_timer(5000);
+				if (BotOriginXP::OrphanCount() && orphan_xp_timer.Check()) {
+					BotOriginXP::ProcessOrphans(database);
+				}
 
 				ZoneEventScheduler::Instance()->Process(zone, WorldContentService::Instance());
 
