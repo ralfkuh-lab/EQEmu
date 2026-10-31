@@ -86,6 +86,8 @@ struct Scn {
 	int grp_size; bool leadership; int grp_mode;  // 0 none, 1 group, 2 raid leader, 3 raid member
 	int mentor_pct; bool has_mentor; uint8 mentor_level; uint32 mentor_pts, group_pts, raid_pts;
 	bool lua; int lua_kind; uint32 lua_ret_a; uint64 lua_ret_b;
+	int hook_at, hook_per_aa, hook_aa_points, event_aa_points; uint32 lead_gexp, lead_rexp;
+	uint64 lead_add_g, lead_add_r;
 	// op args
 	uint64 in_exp; uint8 con; bool resexp; int source; uint64 set_exp, set_aaxp; uint8 set_level;
 };
@@ -122,6 +124,8 @@ static std::string run(E &env, const Scn &s)
 		env.lua.set_aaexp = s.lua_kind & 8; env.lua.set_aaexp_ret = s.lua_ret_b / 3;
 	}
 
+	env.lua.hook_at = s.hook_at; env.lua.hook_per_aa = s.hook_per_aa; env.lua.hook_aa_points = s.hook_aa_points; env.lua.event_aa_points = s.event_aa_points;
+	me.m_pp.group_leadership_exp = s.lead_gexp; me.m_pp.raid_leadership_exp = s.lead_rexp;
 	me.level = s.level; me.m_pp.level = s.level; me.m_pp.level2 = s.level2; me.base_race = s.race; me.class_ = s.cls;
 	me.m_pp.exp = s.exp; me.m_pp.expAA = s.aaexp; me.m_pp.aapoints = s.aapoints; me.m_pp.aapoints_spent = s.spent;
 	me.m_pp.points = s.points; me.m_epp.perAA = s.perAA; me.XPRate = s.xprate; me.gm = s.gm; me.admin = s.gm ? 250 : 0;
@@ -133,6 +137,7 @@ static std::string run(E &env, const Scn &s)
 	case 0: me.AddEXP(static_cast<typename C::ExpSourceT>(s.source), s.in_exp, s.con, s.resexp); break;
 	case 1: me.SetEXP(static_cast<typename C::ExpSourceT>(s.source), s.set_exp, s.set_aaxp, s.resexp); break;
 	case 2: me.SetLevel(s.set_level); break;
+	case 4: me.AddLeadershipEXP(s.lead_add_g, s.lead_add_r); mentor.AddLeadershipEXP(s.lead_add_r, s.lead_add_g); break;
 	case 3:
 		for (int l = 0; l < 130; l++) env.add(std::to_string(l) + ":" + std::to_string(me.GetEXPForLevel(l)));
 		env.add("aa:" + std::to_string(me.GetRequiredAAExperience()));
@@ -141,10 +146,20 @@ static std::string run(E &env, const Scn &s)
 
 	std::string out;
 	for (auto &l : env.log) { out += l; out += '\n'; }
-	out += fmt::format("state lvl={} lvl2={} ppl={} exp={} aaexp={} aap={} spent={} pts={} perAA={} gl={} rl={} hp={}\n", me.level,
+	out += fmt::format("state lvl={} lvl2={} ppl={} exp={} aaexp={} aap={} spent={} pts={} perAA={} gl={} rl={} gx={} rx={} hp={}\n", me.level,
 		me.m_pp.level2, me.m_pp.level, me.m_pp.exp, me.m_pp.expAA, me.m_pp.aapoints, me.m_pp.aapoints_spent, me.m_pp.points,
-		me.m_epp.perAA, me.m_pp.group_leadership_points, me.m_pp.raid_leadership_points, me.hp);
+		me.m_epp.perAA, me.m_pp.group_leadership_points, me.m_pp.raid_leadership_points, me.m_pp.group_leadership_exp, me.m_pp.raid_leadership_exp, me.hp);
+	out += fmt::format("mentor gl={} rl={} gx={} rx={}\n", mentor.m_pp.group_leadership_points, mentor.m_pp.raid_leadership_points, mentor.m_pp.group_leadership_exp, mentor.m_pp.raid_leadership_exp);
 	return out;
+}
+
+// threshold oracle: the baseline (legacy) GetEXPForLevel under the scenario's rule profile
+static uint32 baseThr(const Scn &s, int level)
+{
+	legacy::Env oe; legacy::Client c;
+	c.base_race = s.race; c.class_ = s.cls;
+	legacy::Client::setEnv(&oe);
+	return c.GetEXPForLevel(level);
 }
 
 static Scn randomScenario(Rng &r, size_t idx)
@@ -152,12 +167,13 @@ static Scn randomScenario(Rng &r, size_t idx)
 	Scn s{};
 	s.profile = r.below(PROFILES.size());
 	int k = r.below(100);
-	s.op = k < 62 ? 0 : k < 88 ? 1 : k < 97 ? 2 : 3;
+	s.op = k < 58 ? 0 : k < 84 ? 1 : k < 92 ? 2 : k < 96 ? 3 : 4;
 	s.level = r.chance(70) ? 1 + r.below(70) : r.pick<int>({1, 2, 50, 51, 52, 59, 60, 61, 65, 66, 68, 69, 70, 71, 72, 75, 90});
 	s.level2 = r.chance(50) ? 0 : (uint8)(s.level + r.pick<int>({-3, 0, 2, 5}));
 	s.race = r.pick<int>({1, 2, 4, 9, 10, 11, 128, 130});
 	s.cls = 1 + r.below(16);
-	uint32 lo = Experience::ExpForLevel(s.level, s.race, s.cls), hi = Experience::ExpForLevel(s.level + 1, s.race, s.cls);
+	applyProfile(s.profile);
+	uint32 lo = baseThr(s, s.level), hi = baseThr(s, s.level + 1);
 	s.exp = lo + (uint32)(r.below(1000) * (uint64)(hi > lo ? hi - lo : 1) / 1000);
 	uint32 req = 23976503;
 	s.aaexp = r.chance(30) ? 0 : (uint32)(r.below(1000) * (uint64)req / 1000);
@@ -183,12 +199,16 @@ static Scn randomScenario(Rng &r, size_t idx)
 	s.con = r.pick<int>({0xFF, 0xFF, ConsiderColor::Gray, ConsiderColor::Green, ConsiderColor::LightBlue, ConsiderColor::DarkBlue,
 		ConsiderColor::White, ConsiderColor::Yellow, ConsiderColor::Red});
 	s.resexp = r.chance(8); s.source = r.below(4);
-	uint32 nxt = Experience::ExpForLevel(s.level + 3, s.race, s.cls);
+	uint32 nxt = baseThr(s, s.level + 3);
 	s.set_exp = r.pick<uint64>({s.exp, (uint64)s.exp + 1, (uint64)lo, (uint64)(lo ? lo - 1 : 0), (uint64)hi, (uint64)hi + 5, (uint64)nxt,
-		(uint64)Experience::ExpForLevel(s.level + 11, s.race, s.cls), (uint64)(s.exp / 2), 0ull, 4000000000ull, 9000000000ull});
+		(uint64)baseThr(s, s.level + 11), (uint64)(s.exp / 2), 0ull, 4000000000ull, 9000000000ull});
 	s.set_aaxp = r.pick<uint64>({s.aaexp, (uint64)req - 1, (uint64)req, (uint64)req + 7, 3ull * req, (uint64)40 * req + 5, 0ull,
 		(uint64)req * 200});
 	s.set_level = r.pick<int>({1, 2, 10, 49, 50, 51, 52, 60, 70, 71, 80, s.level, s.level + 1, s.level - 1});
+	s.hook_at = r.pick<int>({0, 0, 1, 2, 3, 5}); s.hook_per_aa = r.pick<int>({-1, -1, 0, 50, 100, 250});
+	s.hook_aa_points = r.pick<int>({-1, -1, 0, 5, 20, 400}); s.event_aa_points = r.pick<int>({-1, -1, -1, 0, 15});
+	s.lead_gexp = r.pick<int>({0, 500, 999}); s.lead_rexp = r.pick<int>({0, 1500, 1999});
+	s.lead_add_g = r.pick<uint64>({0, 1, 500, 1000, 2500, 70000}); s.lead_add_r = r.pick<uint64>({0, 1, 500, 2000, 4500, 90000});
 	(void)idx;
 	return s;
 }
@@ -211,7 +231,7 @@ int main(int argc, char **argv)
 	std::vector<std::string> out2;
 	size_t mismatches = 0, line = 0;
 	std::map<std::string, size_t> ops;
-	size_t aa_gain = 0, lvl_up = 0, lvl_down = 0, leader = 0, lua_calls = 0, applied = 0, l51 = 0, multi = 0, gray = 0, off = 0, capped = 0;
+	size_t hook_mut = 0, ev_mut = 0, aa_gain = 0, lvl_up = 0, lvl_down = 0, leader = 0, lua_calls = 0, applied = 0, l51 = 0, multi = 0, gray = 0, off = 0, capped = 0;
 
 	std::vector<std::string> out;
 	for (size_t i = 0; i < count; i++) {
@@ -231,8 +251,10 @@ int main(int argc, char **argv)
 		acc2 = fnv(acc2, b);
 		if (a.find("msgstr 17 12") != std::string::npos || a.find("msgstr 17 11") != std::string::npos || a.find("msgstr 17 10") != std::string::npos) aa_gain++;
 		if (a.find("QueueLevelUpdate") != std::string::npos) lvl_up++;
-		if (a.find("AddLeadershipEXP") != std::string::npos) leader++;
+		if (a.find("SendLeadershipEXPUpdate") != std::string::npos) leader++;
 		if (s.lua) lua_calls++;
+		{ size_t n = 0, q = 0; while ((q = a.find("lua.GetEXPForLevel", q)) != std::string::npos) { n++; q++; } if (s.hook_at && (s.hook_per_aa >= 0 || s.hook_aa_points >= 0) && n >= (size_t)s.hook_at) hook_mut++; }
+		if (s.event_aa_points >= 0 && a.find("event 1 ") != std::string::npos) ev_mut++;
 		if (a.find("QueueLevelUpdate 51 ") != std::string::npos) l51++;
 		if (a.find("Welcome to level") != std::string::npos) multi++;
 		if (s.op == 0 && s.con == ConsiderColor::Gray) gray++;
@@ -255,8 +277,8 @@ int main(int argc, char **argv)
 		printf("golden checkpoint mismatches (legacy and modern vs recorded legacy results): %zu\n", gm);
 		mismatches += gm;
 	}
-	printf("scenarios %zu: AddEXP %zu SetEXP %zu SetLevel %zu EXPForLevel-sweep %zu\n", count, ops["0"], ops["1"], ops["2"], ops["3"]);
-	printf("coverage: AA-gain msgs %zu, SetLevel calls %zu (into 51: %zu), multi-level welcomes %zu, leadership awards %zu, Lua-override scenarios %zu, gray con %zu, XP off %zu, AA-cap msgs %zu\n", aa_gain, lvl_up, l51, multi, leader, lua_calls, gray, off, capped);
+	printf("scenarios %zu: AddEXP %zu SetEXP %zu SetLevel %zu EXPForLevel-sweep %zu AddLeadershipEXP %zu\n", count, ops["0"], ops["1"], ops["2"], ops["3"], ops["4"]);
+	printf("coverage: AA-gain msgs %zu, SetLevel calls %zu (into 51: %zu), multi-level welcomes %zu, leadership point/rest updates %zu, Lua-override scenarios %zu, gray con %zu, XP off %zu, AA-cap msgs %zu, hook-mutation scenarios %zu, AA_GAIN-event mutations %zu\n", aa_gain, lvl_up, l51, multi, leader, lua_calls, gray, off, capped, hook_mut, ev_mut);
 	printf("legacy vs modern mismatches: %zu\n", mismatches);
 	return mismatches ? 1 : 0;
 }

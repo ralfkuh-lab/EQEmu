@@ -367,7 +367,8 @@ void CalculateLeadershipExp(const LeadershipInput &l, uint64 &add_exp, uint8 con
 
 void CalculateExp(
 	const Progression &p, const ZoneContext &z, const LeadershipInput &l, const ExpForLevelFn &exp_for_level,
-	const LeadershipFn &on_leadership, uint64 in_add_exp, uint64 &add_exp, uint64 &add_aaxp, uint8 conlevel, bool resexp
+	const LeadershipFn &on_leadership, const std::function<uint32()> &current_exp,
+	uint64 in_add_exp, uint64 &add_exp, uint64 &add_aaxp, uint8 conlevel, bool resexp
 )
 {
 	add_exp = in_add_exp;
@@ -455,35 +456,20 @@ void CalculateExp(
 		auto experience_for_level = (exp_for_level(p.level + 1) - exp_for_level(p.level));
 		float exp_percent = (float)((float)add_exp / (float)(exp_for_level(p.level + 1) - exp_for_level(p.level))) * (float)100; //EXP needed for level
 		if (exp_percent > kill_percent_xp_cap) {
-			add_exp = p.exp + static_cast<uint64>(std::floor(experience_for_level * (kill_percent_xp_cap / 100.0f)));
+			add_exp = current_exp() + static_cast<uint64>(std::floor(experience_for_level * (kill_percent_xp_cap / 100.0f)));
 			return;
 		}
 	}
 
-	add_exp = p.exp + add_exp;
+	add_exp = current_exp() + add_exp;
 }
 
-KillExp CalculateKillExp(
-	Progression p, const ZoneContext &z, const LeadershipInput &l, const ExpForLevelFn &exp_for_level,
-	const LeadershipFn &on_leadership, uint64 in_add_exp, uint8 conlevel, bool resexp
+KillExp CalculateKillAAExp(
+	Progression p, const ZoneContext &z, uint64 exp, uint64 aaexp, uint8 conlevel, bool resexp
 )
 {
 	KillExp r;
 
-	if (!p.exp_enabled) {
-		return r;
-	}
-	r.applied = true;
-
-	uint64 exp = 0;
-	uint64 aaexp = 0;
-
-	if (p.per_aa < 0 || p.per_aa > 100) {
-		p.per_aa = 0;    // stop exploit with sanity check
-	}
-
-	// Calculate regular XP
-	CalculateExp(p, z, l, exp_for_level, on_leadership, in_add_exp, exp, aaexp, conlevel, resexp);
 	// Calculate regular AA XP
 	if (!RuleB(AA, NormalizedAAEnabled))
 	{
@@ -551,10 +537,7 @@ KillExp CalculateKillExp(
 	return r;
 }
 
-SetExpPlan PlanSetExp(
-	uint8 level, uint32 aa_points, uint64 set_exp, uint64 set_aaxp, uint32 max_aaxp,
-	const ExpForLevelFn &exp_for_level, const std::function<void()> &level_step
-)
+SetExpPlan PlanSetExp(uint8 level, uint64 set_exp, const ExpForLevelFn &exp_for_level, const std::function<void()> &level_step)
 {
 	SetExpPlan r;
 
@@ -587,7 +570,18 @@ SetExpPlan PlanSetExp(
 	}
 	check_level--;
 
+	r.check_level = check_level;
+	r.level_increase = level_increase;
+	r.level_count = level_count;
+	r.set_exp = set_exp;
+	return r;
+}
+
+AAGain PlanAAGain(uint32 aa_points, uint64 set_aaxp, uint32 max_aaxp)
+{
+	AAGain r;
 	r.aa_points = aa_points;
+	r.set_aaxp = set_aaxp;
 
 	//see if we gained any AAs
 	if (set_aaxp >= max_aaxp) {
@@ -603,17 +597,35 @@ SetExpPlan PlanSetExp(
 		//add in how many points we had
 		new_points += last_unspentAA;
 
-		r.aa_gained = true;
+		r.gained = true;
 		r.aa_points = new_points;
 		//figure out how many points were actually gained
 		r.aa_points_gained = (new_points - last_unspentAA);
+		r.set_aaxp = set_aaxp;
 	}
 
-	r.check_level = check_level;
-	r.level_increase = level_increase;
-	r.level_count = level_count;
-	r.set_exp = set_exp;
-	r.set_aaxp = set_aaxp;
+	return r;
+}
+
+LeadershipXP SetLeadershipExp(uint32 group_points, uint32 raid_points, uint64 group_exp, uint64 raid_exp)
+{
+	LeadershipXP r{};
+
+	while(group_exp >= GROUP_EXP_PER_POINT) {
+		group_exp -= GROUP_EXP_PER_POINT;
+		group_points++;
+		r.group_points_gained++;
+	}
+	while(raid_exp >= RAID_EXP_PER_POINT) {
+		raid_exp -= RAID_EXP_PER_POINT;
+		raid_points++;
+		r.raid_points_gained++;
+	}
+
+	r.group_points = group_points;
+	r.raid_points = raid_points;
+	r.group_exp = group_exp;
+	r.raid_exp = raid_exp;
 	return r;
 }
 

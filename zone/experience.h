@@ -33,11 +33,9 @@ namespace Experience {
 
 	// The recipient's progression state and identity (race/class only matter for bonuses).
 	struct Progression {
-		bool   exp_enabled;
 		uint8  level;
 		uint16 base_race;
 		uint8  class_id;
-		uint32 exp;
 		uint32 aa_exp;
 		uint32 aa_points;        // unspent
 		uint32 aa_points_spent;
@@ -84,8 +82,8 @@ namespace Experience {
 
 	using LeadershipFn = std::function<void(const LeadershipOutcome &)>;
 
+	// Result of CalculateKillAAExp: the AA side of a kill, computed from the state as it is after the hooks.
 	struct KillExp {
-		bool              applied = false;       // false: XP disabled, nothing to do
 		uint64            exp = 0;               // new total XP to set
 		uint64            aa_exp = 0;            // new total AA XP to set
 		uint32            per_aa = 0;            // new AA percent (to store back)
@@ -95,6 +93,14 @@ namespace Experience {
 		int               aa_cap_value = 0;
 		bool              below_aa_level = false;   // "below the level allowed to gain AA Experience"
 	};
+
+	// Client::SetLeadershipEXP: whole points out of the leadership XP, rest kept (group/raid separately).
+	struct LeadershipXP {
+		uint32 group_points, raid_points;
+		uint64 group_exp, raid_exp;      // rest below one point
+		uint64 group_points_gained, raid_points_gained;
+	};
+	LeadershipXP SetLeadershipExp(uint32 group_points, uint32 raid_points, uint64 group_exp, uint64 raid_exp);
 
 	uint32 ExpForLevel(uint16 check_level, uint16 base_race, uint8 class_id);
 	uint32 RequiredAAExperience();
@@ -109,16 +115,18 @@ namespace Experience {
 	bool   LeadershipConApplies(uint8 conlevel);
 	void   CalculateExp(
 		const Progression &p, const ZoneContext &z, const LeadershipInput &l, const ExpForLevelFn &exp_for_level,
-		const LeadershipFn &on_leadership, uint64 in_add_exp, uint64 &add_exp, uint64 &add_aaxp, uint8 conlevel, bool resexp
+		const LeadershipFn &on_leadership, const std::function<uint32()> &current_exp,
+		uint64 in_add_exp, uint64 &add_exp, uint64 &add_aaxp, uint8 conlevel, bool resexp
 	);
 
-	// Client::AddEXP up to (excluding) SetEXP.
-	KillExp CalculateKillExp(
-		Progression p, const ZoneContext &z, const LeadershipInput &l, const ExpForLevelFn &exp_for_level,
-		const LeadershipFn &on_leadership, uint64 in_add_exp, uint8 conlevel, bool resexp
+	// Client::AddEXP after CalculateExp: standard/normalized AA XP, scaling, caps, bank cap. `p` must be
+	// read after CalculateExp returned (its Lua hooks may change the AA percent, points and AA XP);
+	// exp is CalculateExp's add_exp, aaxp its add_aaxp.
+	KillExp CalculateKillAAExp(
+		Progression p, const ZoneContext &z, uint64 exp, uint64 aaxp, uint8 conlevel, bool resexp
 	);
 
-	// Client::SetEXP, first half: level thresholds, AA points. level_step is called after
+	// Client::SetEXP, first half: level thresholds (PlanSetExp), then AA points (PlanAAGain). level_step is called after
 	// every level the thresholds loops step over (Client: UpdateMercLevel), so it interleaves with
 	// the exp_for_level calls as before. The caller sends the
 	// messages/events, calls SetLevel and then FinalizeSetExp with the level it has afterwards.
@@ -126,19 +134,22 @@ namespace Experience {
 		uint16 check_level = 0;
 		bool   level_increase = true;
 		int8   level_count = 0;
-		bool   aa_gained = false;
-		uint32 aa_points = 0;          // unspent AA points after the gain
-		uint32 aa_points_gained = 0;
 		uint64 set_exp = 0;
-		uint64 set_aaxp = 0;           // remainder after whole points
 		uint8  max_level = 0;          // from ApplyMaxLevel on
 		bool   change_level = false;   // GetLevel() != check_level && !(check_level >= max_level), from ApplyMaxLevel on
 	};
 
-	SetExpPlan PlanSetExp(
-		uint8 level, uint32 aa_points, uint64 set_exp, uint64 set_aaxp, uint32 max_aaxp,
-		const ExpForLevelFn &exp_for_level, const std::function<void()> &level_step
-	);
+	SetExpPlan PlanSetExp(uint8 level, uint64 set_exp, const ExpForLevelFn &exp_for_level, const std::function<void()> &level_step);
+
+	// AA points from the AA XP being set. aa_points must be read after PlanSetExp (the threshold hooks may change it).
+	struct AAGain {
+		bool   gained = false;
+		uint32 aa_points = 0;          // unspent AA points after the gain
+		uint32 aa_points_gained = 0;
+		uint64 set_aaxp = 0;           // remainder after whole points
+	};
+	AAGain PlanAAGain(uint32 aa_points, uint64 set_aaxp, uint32 max_aaxp);
+
 	// Second half of the plan, run after the caller's AA messages/events: the max level clamp.
 	void ApplyMaxLevel(SetExpPlan &plan, uint8 level, uint8 client_max_level, const ExpForLevelFn &exp_for_level);
 	uint64 FinalizeSetExp(uint8 level_now, uint8 max_level, uint64 set_exp, const ExpForLevelFn &exp_for_level);

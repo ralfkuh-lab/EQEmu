@@ -11,7 +11,7 @@ enum ExpSource { Kill = 0, Quest, GM, Rez };
 namespace Chat { enum { Red = 13, Yellow = 15, Experience = 17, LeaderShip = 19 }; }
 enum StringId {
 	AA_CAP = 1, OVER_AA_CAP, GAIN_GROUP_LEADERSHIP_EXP, GAIN_RAID_LEADERSHIP_EXP, MAX_GROUP_LEADERSHIP_POINTS,
-	MAX_RAID_LEADERSHIP_POINTS, REZ_REGAIN, GAIN_GROUPXP, GAIN_RAIDEXP, GAIN_XP, GAIN_SINGLE_AA_SINGLE_AA,
+	MAX_RAID_LEADERSHIP_POINTS, GAIN_GROUP_LEADERSHIP_POINT, GAIN_RAID_LEADERSHIP_POINT, REZ_REGAIN, GAIN_GROUPXP, GAIN_RAIDEXP, GAIN_XP, GAIN_SINGLE_AA_SINGLE_AA,
 	GAIN_SINGLE_AA_MULTI_AA, GAIN_MULTI_AA_MULTI_AA, GAIN_LEVEL, CORPSE_ITEM_LOST, CORPSE_EXP_LOST, GM_GAINXP
 };
 enum { EVENT_AA_GAIN = 1, EVENT_EXP_GAIN, EVENT_AA_EXP_GAIN, EVENT_LEVEL_UP, EVENT_LEVEL_DOWN };
@@ -49,6 +49,7 @@ struct PP {
 	uint8 level = 0, level2 = 0;
 	uint32 exp = 0, expAA = 0, aapoints = 0, aapoints_spent = 0, points = 0;
 	uint32 group_leadership_points = 0, raid_leadership_points = 0, pvp = 0;
+	uint32 group_leadership_exp = 0, raid_leadership_exp = 0;
 };
 struct EPP { uint32 perAA = 0; };
 
@@ -82,6 +83,8 @@ struct Zone {
 struct LuaCfg {
 	bool exp_for_level = false, required_aa = false, set_exp = false, set_aaexp = false;
 	uint32 exp_for_level_ret = 0, required_aa_ret = 0; uint64 set_exp_ret = 0, set_aaexp_ret = 0;
+	// hooks that read and change the client: at the hook_at-th GetEXPForLevel call (1-based) and/or on EVENT_AA_GAIN
+	int hook_at = 0; int hook_per_aa = -1; int hook_aa_points = -1; int event_aa_points = -1;
 };
 
 struct Env {
@@ -90,7 +93,7 @@ struct Env {
 	LuaCfg lua;
 	bool leadership_on = false;
 	Group group; Raid raid; bool has_group = false, has_raid = false;
-	bool xp_enabled = true, merc = false;
+	bool xp_enabled = true, merc = false; int hook_calls = 0;
 	void add(const std::string &s) { log.push_back(s); }
 };
 
@@ -106,10 +109,7 @@ inline std::string cat(const char *tag, std::initializer_list<unsigned long long
 class LuaParser {
 public:
 	static LuaParser *Instance() { static LuaParser p; return &p; }
-	uint32 GetEXPForLevel(Client *, uint16 l, bool &ign) {
-		g_env->add(cat("lua.GetEXPForLevel", {l}));
-		ign = g_env->lua.exp_for_level; return g_env->lua.exp_for_level_ret;
-	}
+	uint32 GetEXPForLevel(Client *c, uint16 l, bool &ign);
 	uint32 GetRequiredAAExperience(Client *, bool &ign) {
 		g_env->add("lua.GetRequiredAAExperience");
 		ign = g_env->lua.required_aa; return g_env->lua.required_aa_ret;
@@ -125,7 +125,7 @@ public:
 };
 struct QuestParse {
 	bool PlayerHasQuestSub(int) { return true; }
-	void EventPlayer(int e, Client *, std::string a, int) { g_env->add("event " + std::to_string(e) + " " + a); }
+	void EventPlayer(int e, Client *c, std::string a, int);
 };
 struct QServStub { void SendQuery(const char *q) { g_env->add(std::string("qs ") + q); } };
 struct PlayerEventLogs { bool IsEventEnabled(int) { return true; } static PlayerEventLogs *Instance() { static PlayerEventLogs p; return &p; } };
@@ -170,7 +170,14 @@ public:
 	bool IsInAGuild() { return true; }
 
 	// effects: all logged
-	void AddLeadershipEXP(uint64 g, uint64 r) { g_env->add(cat("AddLeadershipEXP", {g, r}) + (std::string(" ") + tag)); }
+	uint32 GetRaidEXP() { return m_pp.raid_leadership_exp; }
+	uint32 GetGroupEXP() { return m_pp.group_leadership_exp; }
+	void SendLeadershipEXPUpdate() { g_env->add(cat("SendLeadershipEXPUpdate", {m_pp.group_leadership_points, m_pp.group_leadership_exp, m_pp.raid_leadership_points, m_pp.raid_leadership_exp}) + (std::string(" ") + tag)); }
+	void SetAAPoints(uint32 v) { m_pp.aapoints = v; }                 // Lua_Client::SetAAPoints
+	void SetAAEXPPercentage(uint32 v) { m_epp.perAA = v; }            // Lua_Client::SetAAEXPPercentage
+	uint32 GetAAPercent() const { return m_epp.perAA; }
+	void SetLeadershipEXP(uint64 group_exp, uint64 raid_exp);
+	void AddLeadershipEXP(uint64 group_exp, uint64 raid_exp);
 	void Message(int t, const char *f, ...) { va_list ap; va_start(ap, f); g_env->add("msg " + std::to_string(t) + " " + fmtv(f, ap)); va_end(ap); }
 	template <class... A> void MessageString(int t, int id, A... a) {
 		std::string s = "msgstr " + std::to_string(t) + " " + std::to_string(id);
@@ -224,3 +231,18 @@ inline void Raid::UpdateLevel(const char *, uint8 l) { g_env->add(cat("Raid.Upda
 static QuestParse g_parse; static QuestParse *parse = &g_parse;
 static QServStub g_qserv; static QServStub *QServ = &g_qserv;
 static GuildMgrStub guild_mgr;
+
+inline uint32 LuaParser::GetEXPForLevel(Client *c, uint16 l, bool &ign)
+{
+	g_env->add(cat("lua.GetEXPForLevel", {l, c->GetAAPercent(), (unsigned)c->GetAAPoints(), c->GetAAXP(), c->GetEXP()}));
+	if (++g_env->hook_calls == g_env->lua.hook_at) {
+		if (g_env->lua.hook_per_aa >= 0) c->SetAAEXPPercentage(g_env->lua.hook_per_aa);
+		if (g_env->lua.hook_aa_points >= 0) c->SetAAPoints(g_env->lua.hook_aa_points);
+	}
+	ign = g_env->lua.exp_for_level; return g_env->lua.exp_for_level_ret;
+}
+inline void QuestParse::EventPlayer(int e, Client *c, std::string a, int)
+{
+	g_env->add("event " + std::to_string(e) + " " + a);
+	if (e == EVENT_AA_GAIN && g_env->lua.event_aa_points >= 0) c->SetAAPoints(g_env->lua.event_aa_points);
+}

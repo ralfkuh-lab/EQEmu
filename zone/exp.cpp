@@ -151,11 +151,9 @@ uint64 Client::GetExperienceForKill(Mob *against)
 Experience::Progression Client::GetExpProgression() const
 {
 	return Experience::Progression{
-		.exp_enabled     = IsEXPEnabled(),
 		.level           = GetLevel(),
 		.base_race       = GetBaseRace(),
 		.class_id        = GetClass(),
-		.exp             = GetEXP(),
 		.aa_exp          = GetAAXP(),
 		.aa_points       = m_pp.aapoints,
 		.aa_points_spent = m_pp.aapoints_spent,
@@ -247,17 +245,30 @@ void Client::AddEXP(ExpSource exp_source, uint64 in_add_exp, uint8 conlevel, boo
 		return;
 	}
 
+	uint64 exp = 0;
+	uint64 aaexp = 0;
+
+	if (m_epp.perAA < 0 || m_epp.perAA > 100) {
+		m_epp.perAA = 0;    // stop exploit with sanity check
+	}
+
+	// Calculate regular XP (its Lua hooks may change the client; everything after is read afterwards)
 	Client *mentoree = nullptr;
-	const auto result = Experience::CalculateKillExp(
+	Experience::CalculateExp(
 		GetExpProgression(),
 		GetExpZoneContext(),
 		GetExpLeadershipInput(conlevel, resexp, mentoree),
 		[this](uint16 l) { return GetEXPForLevel(l); },
 		[this, &mentoree](const Experience::LeadershipOutcome &o) { ApplyLeadershipOutcome(o, mentoree); },
+		[this]() { return GetEXP(); },
 		in_add_exp,
+		exp,
+		aaexp,
 		conlevel,
 		resexp
 	);
+
+	const auto result = Experience::CalculateKillAAExp(GetExpProgression(), GetExpZoneContext(), exp, aaexp, conlevel, resexp);
 
 	m_epp.perAA = result.per_aa;
 
@@ -394,10 +405,7 @@ void Client::SetEXP(ExpSource exp_source, uint64 set_exp, uint64 set_aaxp, bool 
 
 	auto plan = Experience::PlanSetExp(
 		GetLevel(),
-		m_pp.aapoints,
 		set_exp,
-		set_aaxp,
-		max_AAXP,
 		[this](uint16 l) { return GetEXPForLevel(l); },
 		[this]() {
 			if (GetMercenaryID()) {
@@ -409,10 +417,12 @@ void Client::SetEXP(ExpSource exp_source, uint64 set_exp, uint64 set_aaxp, bool 
 	bool level_increase = plan.level_increase;
 	int8 level_count = plan.level_count;
 	const uint64 aaxp_in = set_aaxp;
-	set_aaxp = plan.set_aaxp;
+	const uint32 last_unspentAA = m_pp.aapoints;
+	const auto aa = Experience::PlanAAGain(last_unspentAA, set_aaxp, max_AAXP);
+	set_aaxp = aa.set_aaxp;
 
 	//see if we gained any AAs
-	if (plan.aa_gained) {
+	if (aa.gained) {
 		/*
 			Note: AA exp is stored differently than normal exp.
 			Exp points are only stored in m_pp.expAA until you
@@ -424,8 +434,8 @@ void Client::SetEXP(ExpSource exp_source, uint64 set_exp, uint64 set_aaxp, bool 
 			m_pp.aapoints. In theory it then goes into m_pp.aapoints_spent,
 			but im not sure if we have that in the right spot.
 		*/
-		m_pp.aapoints = plan.aa_points;
-		uint32 gained = plan.aa_points_gained;
+		m_pp.aapoints = aa.aa_points;
+		uint32 gained = aa.aa_points_gained;
 		LogDebug("Calculating additional AA Points from AAXP for [{}]: [{}] / [{}] = [{}] points", GetCleanName(), aaxp_in, max_AAXP, (float)aaxp_in / (float)max_AAXP);
 
 		char val1[20] = { 0 };
@@ -451,7 +461,7 @@ void Client::SetEXP(ExpSource exp_source, uint64 set_exp, uint64 set_aaxp, bool 
 
 		/* QS: PlayerLogAARate */
 		if (RuleB(QueryServ, PlayerLogAARate)) {
-			int add_points = gained;
+			int add_points = (m_pp.aapoints - last_unspentAA);
 			std::string query = StringFormat("INSERT INTO `qs_player_aa_rate_hourly` (char_id, aa_count, hour_time) VALUES (%i, %i, UNIX_TIMESTAMP() - MOD(UNIX_TIMESTAMP(), 3600)) ON DUPLICATE KEY UPDATE `aa_count` = `aa_count` + %i", CharacterID(), add_points, add_points);
 			QServ->SendQuery(query.c_str());
 		}
@@ -815,19 +825,24 @@ void Raid::SplitExp(ExpSource exp_source, const uint64 exp, Mob* other) {
 }
 
 void Client::SetLeadershipEXP(uint64 group_exp, uint64 raid_exp) {
-	while(group_exp >= GROUP_EXP_PER_POINT) {
-		group_exp -= GROUP_EXP_PER_POINT;
-		m_pp.group_leadership_points++;
+	const auto xp = Experience::SetLeadershipExp(
+		m_pp.group_leadership_points,
+		m_pp.raid_leadership_points,
+		group_exp,
+		raid_exp
+	);
+
+	for (uint64 i = 0; i < xp.group_points_gained; i++) {
 		MessageString(Chat::LeaderShip, GAIN_GROUP_LEADERSHIP_POINT);
 	}
-	while(raid_exp >= RAID_EXP_PER_POINT) {
-		raid_exp -= RAID_EXP_PER_POINT;
-		m_pp.raid_leadership_points++;
+	for (uint64 i = 0; i < xp.raid_points_gained; i++) {
 		MessageString(Chat::LeaderShip, GAIN_RAID_LEADERSHIP_POINT);
 	}
 
-	m_pp.group_leadership_exp = group_exp;
-	m_pp.raid_leadership_exp = raid_exp;
+	m_pp.group_leadership_points = xp.group_points;
+	m_pp.raid_leadership_points = xp.raid_points;
+	m_pp.group_leadership_exp = xp.group_exp;
+	m_pp.raid_leadership_exp = xp.raid_exp;
 
 	SendLeadershipEXPUpdate();
 }
