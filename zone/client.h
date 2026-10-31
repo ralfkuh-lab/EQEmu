@@ -2236,6 +2236,11 @@ private:
 	uint8 npclevel;
 	bool bZoning;
 	uint64 m_origin_session = 0;   // nS-botorigin2: session of the bot_origin_state row this client holds, 0 = untracked
+	uint64 m_origin_auth_session = 0;                       // session from the zone auth, kept for the claim retries
+	bool m_zone_entry_retrying = false;                     // a refused claim is being retried
+	int m_zone_entry_attempts = 0;
+	Timer m_zone_entry_retry_timer{100};
+	std::unique_ptr<EQApplicationPacket> m_zone_entry_retry; // the OP_ZoneEntry to run again
 	bool tgb;
 	bool instalog;
 	int32 last_reported_mana;

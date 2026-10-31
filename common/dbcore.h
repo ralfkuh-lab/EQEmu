@@ -21,6 +21,7 @@
 #include "common/types.h"
 
 #include "mysql.h"
+#include <cstdint>
 #include <memory>
 #include <mutex>
 
@@ -41,6 +42,9 @@ public:
 	DBcore();
 	~DBcore();
 	eStatus GetStatus() { return pStatus; }
+	// every query that finally failed in this process (all DBcore instances); a save compares it before/after to know
+	// that nothing in it failed, including the void wrappers (nS-botorigin2)
+	static uint64_t FailedQueryCount();
 	MySQLRequestResult QueryDatabase(const char *query, uint32 querylen, bool retryOnFailureOnce = true);
 	MySQLRequestResult QueryDatabase(const std::string& query, bool retryOnFailureOnce = true);
 	MySQLRequestResult QueryDatabaseMulti(const std::string &query);

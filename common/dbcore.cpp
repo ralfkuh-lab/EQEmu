@@ -17,6 +17,8 @@
 */
 #include "dbcore.h"
 
+#include <atomic>
+
 #include "common/eqemu_logsys.h"
 #include "common/misc_functions.h"
 #include "common/mysql_stmt.h"
@@ -61,6 +63,13 @@ void DBcore::ping()
 
 	mysql_ping(mysql);
 	m_mutex->unlock();
+}
+
+static std::atomic<uint64_t> g_failed_queries{0};
+
+uint64_t DBcore::FailedQueryCount()
+{
+	return g_failed_queries.load();
 }
 
 MySQLRequestResult DBcore::QueryDatabase(const std::string& query, bool retryOnFailureOnce)
@@ -111,6 +120,7 @@ MySQLRequestResult DBcore::QueryDatabase(const char *query, uint32 querylen, boo
 			}
 
 			pStatus = Error;
+			++g_failed_queries;
 
 			auto errorBuffer = new char[MYSQL_ERRMSG_SIZE];
 
@@ -119,6 +129,7 @@ MySQLRequestResult DBcore::QueryDatabase(const char *query, uint32 querylen, boo
 			return MySQLRequestResult(nullptr, 0, 0, 0, 0, (uint32) mysql_errno(mysql), errorBuffer);
 		}
 
+		++g_failed_queries;
 		auto errorBuffer = new char[MYSQL_ERRMSG_SIZE];
 		snprintf(errorBuffer, MYSQL_ERRMSG_SIZE, "#%i: %s", mysql_errno(mysql), mysql_error(mysql));
 

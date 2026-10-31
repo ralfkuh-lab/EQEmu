@@ -18,8 +18,6 @@
 #include "client.h"
 
 #include "common/bot_origin_state.h"
-#include <chrono>
-#include <thread>
 #include "common/data_bucket.h"
 #include "common/data_verification.h"
 #include "common/eqemu_logsys.h"
@@ -641,6 +639,10 @@ void Client::CompleteConnect()
 		if (group)
 			group->SendHPManaEndPacketsTo(this);
 	}
+
+	// nS-botorigin2: both restores (group at zone entry, raid just above) are done: whatever they did not claim
+	// (not in a group, raid without restore, limits) goes back to idle, no handoff outlives its controller's entry
+	Bot::CancelOriginHandoffs(this);
 
 
 	//bulk raid send in here eventually
@@ -1270,14 +1272,40 @@ void Client::Handle_Connect_OP_ZoneEntry(const EQApplicationPacket *app)
 	tmp var is so the search doesnt find this object
 	*/
 	Client* client = entity_list.GetClientByName(cze->char_name);
-	uint64 auth_origin_session = 0;
-	if (!zone->GetAuth(ip, cze->char_name, &WID, &account_id, &character_id, &admin, lskey, &tellsoff, &auth_origin_session)) {
+	uint64 auth_origin_session = m_origin_auth_session;
+	// a retry of a pending bot_origin_state claim re-enters here with the auth already consumed (members are set)
+	if (!m_zone_entry_retrying && !zone->GetAuth(ip, cze->char_name, &WID, &account_id, &character_id, &admin, lskey, &tellsoff, &auth_origin_session)) {
 		LogClientLogin("[{}] failed zone auth check", cze->char_name);
 		if (nullptr != client) {
 			client->Save();
 			client->Kick("Failed auth check");
 		}
 		return;
+	}
+
+	// nS-botorigin2 (sharing on): this zone process becomes the holder of the character's bot_origin_state row, with
+	// the session world put into the authenticated zone entry. The previous zone may still be saving: a refused claim
+	// is retried every 100 ms from Client::Process (up to 2 s, non-blocking); no claim = no entry (kicked before
+	// anything is loaded or saved).
+	if (BotOriginState::Enabled()) {
+		m_origin_auth_session = auth_origin_session;
+		const auto status = BotOriginState::ClaimClient(database, character_id, auth_origin_session);
+		if (status == BotOriginState::Status::Refused && m_zone_entry_attempts < 20) {
+			++m_zone_entry_attempts;
+			m_zone_entry_retrying = true;
+			m_zone_entry_retry.reset(app->Copy());
+			m_zone_entry_retry_timer.Start(100);
+			return;
+		}
+
+		m_zone_entry_retrying = false;
+		if (status != BotOriginState::Status::Ok) {
+			LogError("Client [{}] ({}) is not let into the zone: bot_origin_state claim failed (session {}, status {})", cze->char_name, character_id, auth_origin_session, static_cast<int>(status));
+			Kick("bot_origin_state claim failed");
+			return;
+		}
+
+		m_origin_session = auth_origin_session;
 	}
 
 	strcpy(name, cze->char_name);
@@ -1300,27 +1328,6 @@ void Client::Handle_Connect_OP_ZoneEntry(const EQApplicationPacket *app)
 	uint32 cid = CharacterID();
 	character_id = cid; /* Global character_id reference */
 
-	// nS-botorigin2 (sharing on): this zone process becomes the holder of the character's bot_origin_state row, with the
-	// session world put into the authenticated zone entry. The previous zone may still be saving: a bounded retry
-	// (1 s) waits for its handoff; no claim = no entry (the client is kicked before anything is loaded or saved).
-	if (BotOriginState::Enabled()) {
-		auto status = BotOriginState::Status::Refused;
-		for (int attempt = 0; attempt < 10; ++attempt) {
-			status = BotOriginState::ClaimClient(database, cid, auth_origin_session);
-			if (status != BotOriginState::Status::Refused) {
-				break;
-			}
-			std::this_thread::sleep_for(std::chrono::milliseconds(100));
-		}
-
-		if (status != BotOriginState::Status::Ok) {
-			LogError("Client [{}] ({}) is not let into the zone: bot_origin_state claim failed (session {}, status {})", cze->char_name, cid, auth_origin_session, static_cast<int>(status));
-			Kick("bot_origin_state claim failed");
-			return;
-		}
-
-		m_origin_session = auth_origin_session;
-	}
 
 	/* Flush and reload factions */
 	database.RemoveTempFactions(this);
@@ -1669,9 +1676,6 @@ void Client::Handle_Connect_OP_ZoneEntry(const EQApplicationPacket *app)
 		database.botdb.LoadOwnerOptions(this);
 		// TODO: mod below function for loading spawned botgroups
 		Bot::LoadAndSpawnAllZonedBots(this);
-		// nS-botorigin2: whatever the restore did not claim (not in a group, raid without restore, limits) goes back
-		// to idle: no handoff outlives the zone entry of its controller
-		Bot::CancelOriginHandoffs(this);
 	}
 
 	// If we are the leader, force an update of our group AAs to other members in the zone, in case

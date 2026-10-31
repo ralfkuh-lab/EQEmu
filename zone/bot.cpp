@@ -1541,6 +1541,10 @@ bool Bot::Save()
 	if (!bot_owner)
 		return false;
 
+	// nS-botorigin2: the result covers every write of this save (buffs, timers, stance, settings, pet incl. its buffs and
+	// items): the release of a shared bot's reservation depends on it, so a failed query anywhere makes it false
+	const auto failed_before = DBcore::FailedQueryCount();
+
 	if (!GetBotID()) { // New bot record
 		uint32 bot_id = 0;
 		if (!database.botdb.SaveNewBot(this, bot_id) || !bot_id) {
@@ -1567,7 +1571,7 @@ bool Bot::Save()
 	if (!SavePet())
 		bot_owner->Message(Chat::White, "Failed to save pet for '%s'", GetCleanName());
 
-	return true;
+	return DBcore::FailedQueryCount() == failed_before;
 }
 
 bool Bot::DeleteBot()
@@ -7571,6 +7575,9 @@ void Bot::CalcBotStats(bool showtext) {
 			level = origin_level;
 		} else {
 			LogError("Linked bot [{}]: origin character [{}] not found, using the owner's level", GetCleanName(), GetOriginCharacterID());
+			if (BotOriginState::Enabled()) {
+				level = GetLevel();   // sharing on: never the controller's level, keep the one it was built with
+			}
 		}
 	}
 

@@ -995,6 +995,7 @@ bool Client::Save(uint8 iCommitNow) {
 		return false;
 
 	BenchTimer timer;
+	const auto failed_before = DBcore::FailedQueryCount();   // nS-botorigin2: any failed query of this save fails it
 
 	/* Wrote current basics to PP for saves */
 	if (!m_lock_save_position) {
@@ -1108,7 +1109,7 @@ bool Client::Save(uint8 iCommitNow) {
 
 	LogInfo("Save for [{}] took [{}]", GetCleanName(), timer.elapsed());
 
-	return character_saved;   // nS-botorigin2: the final save gates the bot_origin_state release
+	return character_saved && DBcore::FailedQueryCount() == failed_before;   // nS-botorigin2: the final save gates the bot_origin_state release
 }
 
 CLIENTPACKET::CLIENTPACKET()

@@ -495,6 +495,7 @@ bool BotDatabase::LoadBot(const uint32 bot_id, Bot*& loaded_bot, Client* control
 	// constructed. Sharing off: nothing changes, only the origin itself controls it (Bot::Spawn compares the owner).
 	uint32 controller_id = e.owner_id;
 	uint64 origin_session = 0;
+	uint8 verified_origin_level = 0;   // sharing on: the one read that gated the reservation is the level used below
 	if (origin_id && BotOriginState::Enabled()) {
 		// consistency is checked before anything is reserved or constructed: a linked bot needs a live controller, its
 		// owner must be its origin, and the origin must exist (progress for the wrong identity is worse than no spawn)
@@ -509,7 +510,8 @@ bool BotDatabase::LoadBot(const uint32 bot_id, Bot*& loaded_bot, Client* control
 			return false;
 		}
 
-		if (!Bot::ResolveOriginLevel(origin_id)) {
+		verified_origin_level = Bot::ResolveOriginLevel(origin_id);
+		if (!verified_origin_level) {
 			LogError("Linked bot [{}] ({}) not loaded: origin character [{}] not found", e.name, bot_id, origin_id);
 			controller->Message(Chat::Red, fmt::format("{} cannot be spawned: its origin character was not found.", e.name).c_str());
 			return false;
@@ -524,7 +526,8 @@ bool BotDatabase::LoadBot(const uint32 bot_id, Bot*& loaded_bot, Client* control
 	// a linked bot is built at its origin's level; a missing origin keeps the stored level
 	uint8 level = e.level;
 	if (origin_id) {
-		if (const auto origin_level = Bot::ResolveOriginLevel(origin_id)) {
+		// sharing on: no second read (a failure between reservation and construction must not fall back to the stored level)
+		if (const auto origin_level = origin_session ? verified_origin_level : Bot::ResolveOriginLevel(origin_id)) {
 			level = origin_level;
 		} else {
 			LogError("Linked bot [{}] ({}): origin character [{}] not found, keeping level [{}]", e.name, bot_id, origin_id, e.level);
