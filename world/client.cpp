@@ -958,6 +958,16 @@ bool Client::HandleEnterWorldPacket(const EQApplicationPacket *app) {
 		}
 	}
 
+	// nS-botorigin3: the origin of a dead linked bot stays out of the world until dead_until (rule Bots:LinkedDeathRecovery;
+	// like everything here only with sharing on)
+	if (BotOriginState::Enabled() && RuleB(Bots, LinkedDeathRecovery)) {
+		if (const auto remaining = BotOriginState::DeadRemaining(database, charid)) {
+			LogInfo("Character [{}] is refused: its linked bot died, the character recovers for another [{}] seconds", char_name, remaining);
+			eqs->Close();
+			return true;
+		}
+	}
+
 	// nS-botorigin2: with Bots:LinkedBotSharing on (read once at process start), every character enters the world through
 	// its bot_origin_state row (idle -> client, atomic with a linked bot spawn); the session goes to the zone inside
 	// ServerOP_ZoneIncClient. Placed after the checks that can still close the connection. Refused: its linked bot is out.

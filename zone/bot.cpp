@@ -464,30 +464,7 @@ Bot::Bot(
 		current_hp = max_hp;
 
 	if (current_hp <= 0) {
-		if (RuleB(Spells, BuffsFadeOnDeath)) {
-			BuffFadeNonPersistDeath();
-		}
-
-		if (RuleB(Bots, ResurrectionSickness)) {
-			int resurrection_sickness_spell_id = (
-				RuleB(Bots, OldRaceRezEffects) &&
-				(
-					GetRace() == Race::Barbarian ||
-					GetRace() == Race::Dwarf ||
-					GetRace() == Race::Troll ||
-					GetRace() == Race::Ogre
-				) ?
-				RuleI(Bots, OldResurrectionSicknessSpell) :
-				RuleI(Bots, ResurrectionSicknessSpell)
-			);
-			SetHP(max_hp / 5);
-			SetMana(0);
-			SpellOnTarget(resurrection_sickness_spell_id, this); // Rezz effects
-		} else {
-			SetHP(GetMaxHP() / 20);
-			SetMana(GetMaxMana() / 20);
-			SetEndurance(GetMaxEndurance() / 20);
-		}
+		ApplyDeathResources();
 	}
 
 	if (current_mana > max_mana) {
@@ -497,6 +474,36 @@ Bot::Bot(
 	cur_end = max_end;
 
 	SetExtraHaste(database.botdb.GetBotExtraHasteByID(GetBotID()), false);
+}
+
+// The resurrection handling of a bot that comes back from 0 HP, shared by the load of a dead bot and by the linked
+// death rule (Bots:LinkedDeathRecovery, recovery_pending).
+void Bot::ApplyDeathResources()
+{
+	if (RuleB(Spells, BuffsFadeOnDeath)) {
+		BuffFadeNonPersistDeath();
+	}
+
+	if (RuleB(Bots, ResurrectionSickness)) {
+		int resurrection_sickness_spell_id = (
+			RuleB(Bots, OldRaceRezEffects) &&
+			(
+				GetRace() == Race::Barbarian ||
+				GetRace() == Race::Dwarf ||
+				GetRace() == Race::Troll ||
+				GetRace() == Race::Ogre
+			) ?
+			RuleI(Bots, OldResurrectionSicknessSpell) :
+			RuleI(Bots, ResurrectionSicknessSpell)
+		);
+		SetHP(max_hp / 5);
+		SetMana(0);
+		SpellOnTarget(resurrection_sickness_spell_id, this); // Rezz effects
+	} else {
+		SetHP(GetMaxHP() / 20);
+		SetMana(GetMaxMana() / 20);
+		SetEndurance(GetMaxEndurance() / 20);
+	}
 }
 
 Bot::~Bot() {
@@ -3943,6 +3950,15 @@ void Bot::Depop() {
 // after the bot's final save succeeded; a failed save or release leaves the row locked and is logged, never ignored.
 void Bot::ReleaseOriginReservation(bool final_save_ok)
 {
+	// nS-botorigin3: a death is booked (lockout + recovery_pending) BEFORE the character is given back, so there is no
+	// moment where the origin is free and not yet marked; also without a reservation (sharing off)
+	if (m_origin_release == OriginRelease::Death && IsLinkedBot()) {
+		m_origin_release = OriginRelease::Free;
+		if (!BotOriginState::BookDeath(database, m_origin_character_id, RuleI(Bots, LinkedDeathLockoutSeconds))) {
+			LogError("Linked bot [{}]: its death could not be booked for origin [{}] (bot_origin_state)", GetCleanName(), m_origin_character_id);
+		}
+	}
+
 	if (!m_origin_session) {
 		return;
 	}
@@ -3964,7 +3980,7 @@ void Bot::ReleaseOriginReservation(bool final_save_ok)
 
 	if (!final_save_ok) {
 		LogError("Linked bot [{}]: final save failed, bot_origin_state of character [{}] stays locked (session {})", GetCleanName(), m_origin_character_id, m_origin_session);
-	} else if (!BotOriginState::ReleaseBot(database, m_origin_character_id, m_origin_session, m_origin_handoff)) {
+	} else if (!BotOriginState::ReleaseBot(database, m_origin_character_id, m_origin_session, m_origin_release == OriginRelease::Handoff)) {
 		LogError("Linked bot [{}]: bot_origin_state release of character [{}] failed (session {})", GetCleanName(), m_origin_character_id, m_origin_session);
 	}
 
@@ -4001,7 +4017,20 @@ bool Bot::Spawn(Client* botCharacterOwner) {
 		helmtexture = 0; //0xFF;
 		texture = 0; //0xFF;
 
-		if (Save()) {
+		// nS-botorigin3: the origin died as a bot before: resurrection resources and sickness first, then save, and only a
+		// successful save consumes recovery_pending (a crash in between means sickness again, never a healthy return)
+		if (m_origin_recovery) {
+			ApplyDeathResources();
+			cur_end = max_end;
+		}
+
+		const bool saved = Save();
+		if (saved && m_origin_recovery) {
+			BotOriginState::ClearRecovery(database, m_origin_character_id);
+			m_origin_recovery = false;
+		}
+
+		if (saved) {
 			GetBotOwner()->CastToClient()->Message(
 				Chat::White,
 				fmt::format(
@@ -5360,6 +5389,11 @@ bool Bot::Death(Mob *killer_mob, int64 damage, uint16 spell_id, EQ::skills::Skil
 		);
 
 		parse->EventBot(EVENT_DEATH_COMPLETE, this, killer_mob, export_string, 0);
+	}
+
+	// the death of a linked bot is its own end of the reservation (Zone() below also serves camping and zoning)
+	if (IsLinkedBot() && m_origin_session && RuleB(Bots, LinkedDeathRecovery)) {
+		SetOriginDeath();
 	}
 
 	Zone();

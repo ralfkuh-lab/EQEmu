@@ -473,6 +473,7 @@ public:
 
 	virtual bool Save() { return Save(0); }
 	bool Save(uint8 iCommitNow); // 0 = delayed, 1=async now, 2=sync now
+	void ApplyLinkedDeathRecovery();   // nS-botorigin3: the origin's linked bot died; resurrection resources + sickness, saved, then recovery_pending cleared
 	inline void SaveCharacterData() {
 		database.SaveCharacterData(this, &m_pp, &m_epp);
 	};

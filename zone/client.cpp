@@ -990,6 +990,41 @@ void Client::RemoveExpendedAA(int aa_id)
 	);
 }
 
+// nS-botorigin3 (rule Bots:LinkedDeathRecovery): this character's linked bot died, so whichever instance of the
+// character comes first, bot or client, starts with the resurrection resources. Applied once the character is in the
+// zone (profile and buffs loaded), saved synchronously, and only then is recovery_pending cleared: a crash in between
+// repeats the sickness, it never releases the character healthy.
+void Client::ApplyLinkedDeathRecovery()
+{
+	const bool use_old_resurrection = (
+		RuleB(Character, UseOldRaceRezEffects) &&
+		(
+			GetRace() == Race::Barbarian ||
+			GetRace() == Race::Dwarf ||
+			GetRace() == Race::Troll ||
+			GetRace() == Race::Ogre
+		)
+	);
+
+	if (RuleB(Spells, BuffsFadeOnDeath)) {
+		BuffFadeNonPersistDeath();
+	}
+
+	SetHP(GetMaxHP() / 5);
+	SetMana(0);
+
+	if (RuleB(Character, UseResurrectionSickness)) {
+		SpellOnTarget(
+			use_old_resurrection ? RuleI(Character, OldResurrectionSicknessSpellID) : RuleI(Character, ResurrectionSicknessSpellID),
+			this
+		);
+	}
+
+	if (Save(2)) {
+		BotOriginState::ClearRecovery(database, CharacterID());
+	}
+}
+
 bool Client::Save(uint8 iCommitNow) {
 	if(!ClientDataLoaded())
 		return false;

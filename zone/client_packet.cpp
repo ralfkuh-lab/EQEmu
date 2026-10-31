@@ -1072,9 +1072,16 @@ void Client::Handle_Connect_OP_ClientError(const EQApplicationPacket *app)
 void Client::Handle_Connect_OP_ClientReady(const EQApplicationPacket *app)
 {
 	conn_state = ClientReadyReceived;
-	if (!Spawned())
+	const bool first_ready = !Spawned();
+	if (first_ready)
 		SendZoneInPackets();
 	CompleteConnect();
+
+	// nS-botorigin3: the character's linked bot died before (Bots:LinkedDeathRecovery); only a tracked client holds the row
+	if (first_ready && m_origin_session && RuleB(Bots, LinkedDeathRecovery) && BotOriginState::RecoveryPending(database, CharacterID())) {
+		ApplyLinkedDeathRecovery();
+	}
+
 	SendHPUpdate();
 }
 

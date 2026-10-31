@@ -54,4 +54,14 @@ bool ReleaseBot(Database& db, uint32_t origin_id, uint64_t session, bool handoff
 // holder; its final save already succeeded) goes back to idle. Never touches a bot a zone holds.
 void CancelHandoffs(Database& db, uint32_t controller_id);
 
+// nS-botorigin3 (rule Bots:LinkedDeathRecovery): a linked bot died. Written BEFORE the reservation is released: the
+// origin is locked out until dead_until (database clock, survives restarts) and the next instance of the character,
+// bot or client, starts with the resurrection sickness resources (recovery_pending).
+bool BookDeath(Database& db, uint32_t origin_id, uint32_t lockout_seconds);
+// Seconds until the origin may be spawned/log in again, 0 = free (also without table or row).
+uint32_t DeadRemaining(Database& db, uint32_t origin_id);
+bool RecoveryPending(Database& db, uint32_t origin_id);
+// Only after the recovered resources and buffs are saved; a crash before leaves it pending (sickness again, never healthy).
+bool ClearRecovery(Database& db, uint32_t origin_id);
+
 }

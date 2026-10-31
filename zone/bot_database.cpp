@@ -517,6 +517,16 @@ bool BotDatabase::LoadBot(const uint32 bot_id, Bot*& loaded_bot, Client* control
 			return false;
 		}
 
+		// nS-botorigin3: death rule (default off). The one gate every spawn path passes: a dead linked bot's origin is
+		// locked out until dead_until, whoever controls the bot and across restarts. Checked before the reservation so
+		// nothing needs to be given back; dead_until only grows through the death of a bot that holds the reservation.
+		if (RuleB(Bots, LinkedDeathRecovery)) {
+			if (const auto remaining = BotOriginState::DeadRemaining(database, origin_id)) {
+				controller->Message(Chat::Red, fmt::format("{} is recovering from its death for another {} seconds.", e.name, remaining).c_str());
+				return false;
+			}
+		}
+
 		if (!Bot::AcquireLinkedBot(controller, origin_id, e.name, origin_session)) {
 			return false;
 		}
@@ -596,6 +606,9 @@ bool BotDatabase::LoadBot(const uint32 bot_id, Bot*& loaded_bot, Client* control
 
 	if (loaded_bot) {
 		loaded_bot->SetOriginReservation(origin_session);
+		// read after the reservation: with it nobody else can consume the pending state. The death rule works on the
+		// exclusive reservation only (Bots:LinkedBotSharing on); an own linked bot beside its online character is untouched
+		loaded_bot->SetOriginRecovery(origin_session && RuleB(Bots, LinkedDeathRecovery) && BotOriginState::RecoveryPending(database, origin_id));
 		loaded_bot->SetSurname(e.last_name);
 		loaded_bot->SetTitle(e.title);
 		loaded_bot->SetSuffix(e.suffix);

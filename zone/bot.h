@@ -817,7 +817,12 @@ public:
 	bool IsControlledByOwner() const { return _botControllerCharacterID == _botOwnerCharacterID; }
 	void SetOriginReservation(uint64 session) { m_origin_session = session; }
 	bool HasOriginReservation() const { return m_origin_session != 0; }
-	void SetOriginHandoff() { m_origin_handoff = m_origin_session != 0; }
+	// why the origin reservation ends: the caller states it before Zone()/Camp() (Free = camp, Handoff = the controller
+	// zones, Death = nS-botorigin3 death rule); Death wins over a handoff that was set earlier
+	void SetOriginHandoff() { if (m_origin_release != OriginRelease::Death) { m_origin_release = m_origin_session ? OriginRelease::Handoff : OriginRelease::Free; } }
+	void SetOriginDeath() { m_origin_release = OriginRelease::Death; }
+	void SetOriginRecovery(bool pending) { m_origin_recovery = pending; }
+	void ApplyDeathResources();
 	// Give the character back (or leave it claimable for the next zone). Only with a successful final save; otherwise
 	// the row stays locked (recovery SQL, stack down) and the failure is logged.
 	void ReleaseOriginReservation(bool final_save_ok);
@@ -1182,7 +1187,9 @@ private:
 	uint32 _botControllerCharacterID = 0;
 	uint64 m_origin_session = 0;      // bot_origin_state session this bot holds, 0 = none
 	bool m_origin_spawned = false;
-	bool m_origin_handoff = false;    // the controller is zoning: keep the reservation for the next zone
+	enum class OriginRelease { Free, Handoff, Death };
+	OriginRelease m_origin_release = OriginRelease::Free;
+	bool m_origin_recovery = false;   // recovery_pending was set when this bot was loaded: resources are applied at Spawn
 	uint32 m_origin_character_id = 0;
 	BotOriginXP::Ledger::Hooks OriginXPHooks();
 	bool RebuildToOriginLevel(uint8 target);

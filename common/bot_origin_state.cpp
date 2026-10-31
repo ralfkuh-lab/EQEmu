@@ -224,3 +224,40 @@ void BotOriginState::CancelHandoffs(Database& db, uint32_t controller_id)
 		controller_id
 	));
 }
+
+bool BotOriginState::BookDeath(Database& db, uint32_t origin_id, uint32_t lockout_seconds)
+{
+	return EnsureRow(db, origin_id) && Run(db, fmt::format(
+		"UPDATE `bot_origin_state` SET `dead_until` = UNIX_TIMESTAMP() + {}, `recovery_pending` = 1 WHERE `character_id` = {}",
+		lockout_seconds, origin_id
+	));
+}
+
+uint32_t BotOriginState::DeadRemaining(Database& db, uint32_t origin_id)
+{
+	auto results = db.QueryDatabase(fmt::format(
+		"SELECT IF(`dead_until` > UNIX_TIMESTAMP(), `dead_until` - UNIX_TIMESTAMP(), 0) FROM `bot_origin_state` WHERE `character_id` = {}",
+		origin_id
+	));
+	if (!results.Success() || !results.RowCount()) {
+		return 0;
+	}
+
+	return std::stoul(results.begin()[0]);
+}
+
+bool BotOriginState::RecoveryPending(Database& db, uint32_t origin_id)
+{
+	auto results = db.QueryDatabase(fmt::format(
+		"SELECT `recovery_pending` FROM `bot_origin_state` WHERE `character_id` = {}", origin_id
+	));
+
+	return results.Success() && results.RowCount() && std::stoul(results.begin()[0]) != 0;
+}
+
+bool BotOriginState::ClearRecovery(Database& db, uint32_t origin_id)
+{
+	return Run(db, fmt::format(
+		"UPDATE `bot_origin_state` SET `recovery_pending` = 0 WHERE `character_id` = {}", origin_id
+	));
+}
