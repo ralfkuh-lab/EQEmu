@@ -161,4 +161,36 @@ namespace Experience {
 	};
 	LevelTraining ApplyLevelTraining(uint8 level2, uint32 points, uint8 set_level);
 
+	// ---- nS-botorigin5: the same kill as Client::AddEXP -> SetEXP -> SetLevel, but on stored values only ----
+	// A recipient that is not a Client (the origin character of a linked bot, read from character_data). It runs the
+	// very same core functions in the very same order; what stays with the Client wrappers (messages, packets, quest
+	// and player events, Lua overrides, evolving items, guild/merc updates, Save) is not done. Preconditions the caller
+	// owns: no Lua override of the thresholds (ExpForLevel without Lua), leadership off, XP rate 100, no
+	// per-character client max level (CharMaxLevel bucket/qglobal) — see docs in the P5 report.
+	struct StoredProgression {
+		bool   exp_enabled;
+		uint8  level, level2;
+		uint16 base_race;
+		uint8  class_id;
+		uint32 exp, aa_exp;
+		uint32 aa_points, aa_points_spent;   // unspent / spent; the spent ones are never changed
+		uint32 per_aa;                       // character_data.e_percent_to_aa
+		uint32 points;                       // practice points
+	};
+
+	struct KillAward {
+		bool               changed = false;  // false: XP off, an invalid class/race (Client::SetEXP "EXP not set"), or no gain
+		StoredProgression  after{};
+		uint8              levels_before = 0;
+		bool               level_changed = false;
+		uint32             aa_points_gained = 0;
+	};
+
+	// in_add_exp is the share handed to Client::AddEXP (SplitExp's result), conlevel the group con.
+	// `z` must be the context of the kill zone for the recipient's level (ZoneContextForLevel).
+	KillAward AwardKill(
+		const StoredProgression &s, const ZoneContext &z, uint64 in_add_exp, uint8 conlevel,
+		const ExpForLevelFn &exp_for_level
+	);
+
 } // namespace Experience

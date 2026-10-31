@@ -11,6 +11,7 @@ set(zone_sources
     beacon.cpp
     bonuses.cpp
     bot.cpp
+    bot_origin_xp.cpp
     bot_database.cpp
     bot_raid.cpp
     botspellsai.cpp

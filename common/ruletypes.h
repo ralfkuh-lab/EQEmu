@@ -785,6 +785,7 @@ RULE_BOOL(Bots, QuestableSpawnLimit, false, "Optional quest method to manage bot
 RULE_INT(Bots, SpawnLimit, 71, "Number of bots a character can have spawned at one time, You + 71 bots is a 12 group pseudo-raid")
 RULE_BOOL(Bots, BotLevelsWithOwner, false, "Auto-updates spawned bots as owner levels/de-levels (false is original behavior)")
 RULE_BOOL(Bots, LinkedBotSharing, false, "A linked bot (bot_origin_links) may be spawned by a controller of the same account or the same guild as its origin character; the origin and its bot are then mutually exclusive (table bot_origin_state). False: a linked bot is only usable by its origin character, as before")
+RULE_BOOL(Bots, LinkedBotXP, false, "The XP a linked bot earns in a group/raid kill is credited to its origin character (character_data, one transaction per kill; needs Bots:LinkedBotSharing so the bot holds a bot_origin_state reservation). False: linked bots get no XP, as before")
 RULE_INT(Bots, BotCharacterLevel, 0, "If level is greater that value player can spawn bots if BotCharacterLevelEnabled is true")
 RULE_INT(Bots, CasterStopMeleeLevel, 13, "Level at which caster bots stop melee attacks")
 RULE_BOOL(Bots, AllowOwnerOptionAutoDefend, true, "When option is enabled, bots will defend their owner on enemy aggro")

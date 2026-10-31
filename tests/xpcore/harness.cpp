@@ -213,9 +213,79 @@ static Scn randomScenario(Rng &r, size_t idx)
 	return s;
 }
 
+// ---- nS-botorigin5: the offline award (Experience::AwardKill, what a linked bot books for its origin) must end in exactly
+// the progression state the Client path (AddEXP -> SetEXP -> SetLevel) ends in, for the same inputs. Only scenarios
+// without things the offline path documents as out of scope: Lua overrides/hooks, leadership, XP rate != 100, client max level.
+static std::map<std::string, uint64> parseState(const std::string &out)
+{
+	std::map<std::string, uint64> m;
+	size_t p = out.find("state ");
+	size_t e = out.find('\n', p);
+	std::string line = out.substr(p + 6, e - p - 6);
+	size_t i = 0;
+	while (i < line.size()) {
+		size_t sp = line.find(' ', i); if (sp == std::string::npos) sp = line.size();
+		std::string kv = line.substr(i, sp - i); size_t eq = kv.find('=');
+		if (eq != std::string::npos) m[kv.substr(0, eq)] = strtoull(kv.c_str() + eq + 1, nullptr, 10);
+		i = sp + 1;
+	}
+	return m;
+}
+
+static int offlineProof(size_t count)
+{
+	Rng rng; rng.s = 0xA5A5A5A5DEADBEEFull;
+	modern::Env me;
+	size_t done = 0, mism = 0, leveled = 0, aa = 0, noop = 0, off = 0, l51 = 0, cap = 0;
+	for (size_t i = 0; done < count; i++) {
+		Scn s = randomScenario(rng, i);
+		s.op = 0; s.lua = false; s.leadership = false; s.grp_mode = 0; s.hook_at = 0; s.hook_per_aa = -1; s.hook_aa_points = -1;
+		s.event_aa_points = -1; s.xprate = 100; s.client_max_level = 0; s.resexp = false; s.source = 0;
+		applyProfile(s.profile);
+		std::string client_out = run<modern::Client>(me, s);
+		auto c = parseState(client_out);
+
+		// the offline path: same stored values, same kill-zone context (built by the shared KillZoneContext on the same env)
+		modern::Client dummy; modern::Client::setEnv(&me);
+		Experience::StoredProgression st{};
+		st.exp_enabled = s.xp_on; st.level = s.level; st.level2 = s.level2; st.base_race = s.race; st.class_id = s.cls;
+		st.exp = s.exp; st.aa_exp = s.aaexp; st.aa_points = s.aapoints; st.aa_points_spent = s.spent; st.per_aa = s.perAA; st.points = s.points;
+		// run() reset the env for this scenario; rebuild the zone parts it reads
+		me.zone.newzone_data.zone_exp_multiplier = s.zem; me.zone.hotzone = s.hotzone;
+		me.zone.exp_modifier = s.exp_mod; me.zone.aa_exp_modifier = s.aa_mod;
+		me.zone.level_exp_mod.clear();
+		if (s.lvlmod_kind == 1) me.zone.level_exp_mod[s.level] = {1.0f, 1.0f};
+		if (s.lvlmod_kind == 2) me.zone.level_exp_mod[s.level] = {1.2f, 0.8f};
+		if (s.lvlmod_kind == 3) me.zone.level_exp_mod[s.level] = {0.0f, 0.5f};
+		if (s.lvlmod_kind == 4) me.zone.level_exp_mod[s.level] = {0.75f, 0.0f};
+		auto z = modern::KillZoneContext(s.level, s.exp_mod, s.aa_mod);
+		auto award = Experience::AwardKill(st, z, s.in_exp, s.con, [&](uint16 l) { return Experience::ExpForLevel(l, s.race, s.cls); });
+
+		bool ok = c["lvl"] == award.after.level && c["lvl2"] == award.after.level2 && c["exp"] == award.after.exp &&
+			c["aaexp"] == award.after.aa_exp && c["aap"] == award.after.aa_points && c["spent"] == award.after.aa_points_spent &&
+			c["pts"] == award.after.points && c["perAA"] == award.after.per_aa;
+		if (!ok && ++mism <= 5) {
+			fprintf(stderr, "OFFLINE MISMATCH scenario %zu profile %zu lvl %d con %d in_exp %llu\n client: lvl=%llu lvl2=%llu exp=%llu aaexp=%llu aap=%llu pts=%llu perAA=%llu\n offline: lvl=%d lvl2=%d exp=%u aaexp=%u aap=%u pts=%u perAA=%u\n",
+				i, s.profile, s.level, s.con, (unsigned long long)s.in_exp, (unsigned long long)c["lvl"], (unsigned long long)c["lvl2"], (unsigned long long)c["exp"], (unsigned long long)c["aaexp"], (unsigned long long)c["aap"], (unsigned long long)c["pts"], (unsigned long long)c["perAA"],
+				award.after.level, award.after.level2, award.after.exp, award.after.aa_exp, award.after.aa_points, award.after.points, award.after.per_aa);
+		}
+		if (award.level_changed) leveled++;
+		if (award.aa_points_gained) aa++;
+		if (!award.changed) noop++;
+		if (!s.xp_on) off++;
+		if (award.after.level == 51 && s.level == 50) l51++;
+		if (award.after.exp != s.exp && award.after.exp < s.exp) cap++;
+		done++;
+	}
+	printf("offline proof: %zu scenarios (AddEXP without Lua/leadership/hooks): level changes %zu, AA point gains %zu, 50->51 %zu, XP off %zu, no-op %zu\n", done, leveled, aa, l51, off, noop);
+	printf("offline vs client path mismatches: %zu\n", mism);
+	return mism ? 1 : 0;
+}
+
 int main(int argc, char **argv)
 {
 	if (argc < 3) { fprintf(stderr, "usage: %s record|check golden.txt [count]\n", argv[0]); return 2; }
+	if (std::string(argv[1]) == "offline") return offlineProof(argc > 3 ? atoi(argv[3]) : 60000);
 	const bool record = std::string(argv[1]) == "record";
 	const size_t count = argc > 3 ? atoi(argv[3]) : 120000;
 

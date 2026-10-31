@@ -15,7 +15,7 @@ else
 fi
 echo "$BASELINE_SHA256  $OUT/exp_baseline.cpp" | sha256sum -c --quiet - || { echo "baseline exp.cpp is not $BASELINE" >&2; exit 2; }
 python3 "$HERE/extract.py" "$OUT/exp_baseline.cpp" ScaleAAXPBasedOnCurrentAATotal,MaxBankedGroupLeadershipPoints,MaxBankedRaidLeadershipPoints,GetConLevelModifierPercent,Client::CalculateNormalizedAAExp,Client::CalculateStandardAAExp,Client::CalculateLeadershipExp,Client::CalculateExp,Client::AddEXP,Client::SetEXP,Client::SetLevel,Client::GetEXPForLevel,Client::GetRequiredAAExperience,Client::SetLeadershipEXP,Client::AddLeadershipEXP > "$OUT/legacy.inc"
-python3 "$HERE/extract.py" "$ROOT/zone/exp.cpp" Client::GetExpProgression,Client::GetExpZoneContext,Client::GetExpLeadershipInput,Client::ApplyLeadershipOutcome,Client::AddEXP,Client::SetEXP,Client::SetLevel,Client::GetEXPForLevel,Client::GetRequiredAAExperience,Client::SetLeadershipEXP,Client::AddLeadershipEXP > "$OUT/modern.inc"
+python3 "$HERE/extract.py" "$ROOT/zone/exp.cpp" KillZoneContext,Client::GetExpProgression,Client::GetExpZoneContext,Client::GetExpLeadershipInput,Client::ApplyLeadershipOutcome,Client::AddEXP,Client::SetEXP,Client::SetLevel,Client::GetEXPForLevel,Client::GetRequiredAAExperience,Client::SetLeadershipEXP,Client::AddLeadershipEXP > "$OUT/modern.inc"
 rm -f "$OUT/xp_regression.new"
 if ! clang++ -std=c++20 -O1 -g -Wno-everything -I"$OUT" -I"$HERE" -I"$ROOT" -I"$ROOT/submodules/websocketpp" -isystem "$VCPKG/include" \
 	"$HERE/harness.cpp" "${CORE:-$ROOT/zone/experience.cpp}" "$BUILD/bin/libcommon.a" \

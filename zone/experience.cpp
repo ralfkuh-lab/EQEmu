@@ -688,4 +688,102 @@ LevelTraining ApplyLevelTraining(uint8 level2, uint32 points, uint8 set_level)
 	return {level2, points};
 }
 
+KillAward AwardKill(
+	const StoredProgression &s, const ZoneContext &z, uint64 in_add_exp, uint8 conlevel, const ExpForLevelFn &exp_for_level
+)
+{
+	KillAward r;
+	r.after         = s;
+	r.levels_before = s.level;
+
+	if (!s.exp_enabled) {
+		return r;
+	}
+
+	// Client::AddEXP
+	uint32 per_aa = s.per_aa;
+	if (per_aa > 100) {
+		per_aa = 0;    // stop exploit with sanity check
+	}
+
+	auto progression = [&](uint8 level, uint32 aa_exp, uint32 aa_points, uint32 per) {
+		return Progression{
+			.level           = level,
+			.base_race       = s.base_race,
+			.class_id        = s.class_id,
+			.aa_exp          = aa_exp,
+			.aa_points       = aa_points,
+			.aa_points_spent = s.aa_points_spent,
+			.per_aa          = per,
+			.xp_rate         = 100
+		};
+	};
+
+	uint64 exp   = 0;
+	uint64 aaexp = 0;
+	CalculateExp(
+		progression(s.level, s.aa_exp, s.aa_points, per_aa), z, LeadershipInput{}, exp_for_level, [](const LeadershipOutcome &) {},
+		[&s]() { return s.exp; }, in_add_exp, exp, aaexp, conlevel, false
+	);
+
+	const auto kill = CalculateKillAAExp(progression(s.level, s.aa_exp, s.aa_points, per_aa), z, exp, aaexp, conlevel, false);
+	per_aa = kill.per_aa;
+
+	uint32 aa_points = s.aa_points;
+	if (kill.aa_over_cap) {
+		aa_points = kill.aa_points;
+	}
+
+	// Client::SetEXP
+	uint64 set_exp  = kill.exp;
+	uint64 set_aaxp = kill.aa_exp;
+
+	const uint32 max_aaxp = RequiredAAExperience();
+	if (max_aaxp == 0 || exp_for_level(s.level) == 0xFFFFFFFF) {
+		// invalid class/race: Client::SetEXP sets nothing, but AddEXP already stored the AA percent and unused-AA cap
+		r.changed         = true;
+		r.after.per_aa    = per_aa;
+		r.after.aa_points = aa_points;
+		return r;
+	}
+
+	auto plan = PlanSetExp(s.level, set_exp, exp_for_level, []() {});
+	const auto aa = PlanAAGain(aa_points, set_aaxp, max_aaxp);
+	set_aaxp = aa.set_aaxp;
+	if (aa.gained) {
+		aa_points = aa.aa_points;
+		r.aa_points_gained = aa.aa_points_gained;
+	}
+
+	ApplyMaxLevel(plan, s.level, 0, exp_for_level);
+	set_exp = plan.set_exp;
+
+	uint8  level  = s.level;
+	uint8  level2 = s.level2;
+	uint32 points = s.points;
+	if (plan.change_level && exp_for_level(plan.check_level) != 0xFFFFFFFF) {   // Client::SetLevel's guard
+		const auto training = ApplyLevelTraining(level2, points, plan.check_level);
+		level2 = training.level2;
+		points = training.points;
+		level  = plan.check_level;
+		r.level_changed = true;
+	}
+
+	set_exp = FinalizeSetExp(level, plan.max_level, set_exp, exp_for_level);
+
+	if (level < 51) {
+		per_aa = 0;   // turn off aa exp if they drop below 51
+	}
+
+	r.changed             = true;
+	r.after.level         = level;
+	r.after.level2        = level2;
+	r.after.points        = points;
+	r.after.exp           = static_cast<uint32>(set_exp);
+	r.after.aa_exp        = static_cast<uint32>(set_aaxp);
+	r.after.aa_points     = aa_points;
+	r.after.per_aa        = per_aa;
+	return r;
+}
+
 } // namespace Experience

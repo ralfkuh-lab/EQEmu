@@ -22,6 +22,7 @@
 #include "common/rulesys.h"
 #include "common/strings.h"
 #include "zone/bot.h"
+#include "zone/bot_origin_xp.h"
 #include "zone/client.h"
 #include "zone/experience.h"
 #include "zone/groups.h"
@@ -162,23 +163,30 @@ Experience::Progression Client::GetExpProgression() const
 	};
 }
 
-Experience::ZoneContext Client::GetExpZoneContext()
+Experience::ZoneContext KillZoneContext(uint8 level, float character_exp_mod, float character_aa_exp_mod)
 {
 	Experience::ZoneContext z{};
 	z.zone_exp_multiplier = zone->newzone_data.zone_exp_multiplier;
 	z.hotzone             = zone->IsHotzone();
 
 	if (RuleB(Zone, LevelBasedEXPMods)) {
-		z.level_exp_mod    = zone->level_exp_mod[GetLevel()].ExpMod;
-		z.level_aa_exp_mod = zone->level_exp_mod[GetLevel()].AAExpMod;
+		z.level_exp_mod    = zone->level_exp_mod[level].ExpMod;
+		z.level_aa_exp_mod = zone->level_exp_mod[level].AAExpMod;
 	}
 
 	if (RuleB(Character, EnableCharacterEXPMods)) {
-		z.character_exp_mod    = zone->GetEXPModifier(this);
-		z.character_aa_exp_mod = zone->GetAAEXPModifier(this);
+		z.character_exp_mod    = character_exp_mod;
+		z.character_aa_exp_mod = character_aa_exp_mod;
 	}
 
 	return z;
+}
+
+Experience::ZoneContext Client::GetExpZoneContext()
+{
+	const bool mods = RuleB(Character, EnableCharacterEXPMods);
+
+	return KillZoneContext(GetLevel(), mods ? zone->GetEXPModifier(this) : 1.0f, mods ? zone->GetAAEXPModifier(this) : 1.0f);
 }
 
 Experience::LeadershipInput Client::GetExpLeadershipInput(uint8 conlevel, bool resexp, Client *&mentoree)
@@ -755,6 +763,26 @@ void Group::SplitExp(ExpSource exp_source, const uint64 exp, Mob* other) {
 		return;
 	}
 
+	// linked bots (rule Bots:LinkedBotXP): shares fixed from the origin levels before anybody is awarded, so one
+	// recipient's level-up cannot change the next one's share; the bots are awarded by entity id afterwards
+	std::vector<std::pair<uint16, uint64>> bot_shares;
+	for (const auto& m : members) {
+		if (m && m->IsBot() && m->CastToBot()->CanReceiveOriginXP()) {
+			const int32 diff     = m->GetLevel() - highest_level;
+			int32       max_diff = -(m->GetLevel() * 15 / 10 - m->GetLevel());
+
+			if (max_diff > -5) {
+				max_diff = -5;
+			}
+
+			if (diff >= max_diff) {
+				const uint64 tmp  = (m->GetLevel() + 3) * (m->GetLevel() + 3) * 75 * 35 / 10;
+				const uint64 tmp2 = group_experience / member_count;
+				bot_shares.emplace_back(m->GetID(), tmp < tmp2 ? tmp : tmp2);
+			}
+		}
+	}
+
 	for (const auto& m : members) {
 		if (m && m->IsClient()) {
 			const int32 diff     = m->GetLevel() - highest_level;
@@ -769,6 +797,13 @@ void Group::SplitExp(ExpSource exp_source, const uint64 exp, Mob* other) {
 				const uint64 tmp2 = group_experience / member_count;
 				m->CastToClient()->AddEXP(exp_source, tmp < tmp2 ? tmp : tmp2, consider_level, false, other->CastToNPC());
 			}
+		}
+	}
+
+	for (const auto& [id, share] : bot_shares) {
+		auto* m = entity_list.GetMob(id);
+		if (m && m->IsBot() && m->CastToBot()->CanReceiveOriginXP()) {
+			m->CastToBot()->AwardOriginXP(share, consider_level);
 		}
 	}
 }
@@ -806,6 +841,29 @@ void Raid::SplitExp(ExpSource exp_source, const uint64 exp, Mob* other) {
 		member_modifier = member_count;
 	}
 
+	// linked bots (rule Bots:LinkedBotXP): RaidMember::member is a Client*, for a bot it is a cast bot pointer and must
+	// never be used as one. The bot is resolved by name, its share fixed from its (origin) level before any award.
+	std::vector<std::pair<uint16, uint64>> bot_shares;
+	for (const auto& m : members) {
+		if (m.is_bot) {
+			auto* b = entity_list.GetBotByBotName(m.member_name);
+			if (b && b->CanReceiveOriginXP()) {
+				const int32 diff     = b->GetLevel() - highest_level;
+				int32       max_diff = -(b->GetLevel() * 15 / 10 - b->GetLevel());
+
+				if (max_diff > -5) {
+					max_diff = -5;
+				}
+
+				if (diff >= max_diff) {
+					const uint64 tmp  = (b->GetLevel() + 3) * (b->GetLevel() + 3) * 75 * 35 / 10;
+					const uint64 tmp2 = (raid_experience / member_modifier) + 1;
+					bot_shares.emplace_back(b->GetID(), tmp < tmp2 ? tmp : tmp2);
+				}
+			}
+		}
+	}
+
 	for (const auto& m : members) {
 		if (m.member && !m.is_bot) {
 			const int32 diff     = m.member->GetLevel() - highest_level;
@@ -820,6 +878,13 @@ void Raid::SplitExp(ExpSource exp_source, const uint64 exp, Mob* other) {
 				const uint64 tmp2 = (raid_experience / member_modifier) + 1;
 				m.member->AddEXP(exp_source, tmp < tmp2 ? tmp : tmp2, consider_level, false, other->CastToNPC());
 			}
+		}
+	}
+
+	for (const auto& [id, share] : bot_shares) {
+		auto* m = entity_list.GetMob(id);
+		if (m && m->IsBot() && m->CastToBot()->CanReceiveOriginXP()) {
+			m->CastToBot()->AwardOriginXP(share, consider_level);
 		}
 	}
 }

@@ -18,9 +18,11 @@
 #include "bot.h"
 
 #include "common/bot_origin_state.h"
+#include "zone/bot_origin_xp.h"
 #include "common/data_verification.h"
 #include "common/repositories/bot_inventories_repository.h"
 #include "common/repositories/character_alternate_abilities_repository.h"
+#include "common/repositories/character_exp_modifiers_repository.h"
 #include "common/repositories/character_disciplines_repository.h"
 #include "common/repositories/character_spells_repository.h"
 #include "common/repositories/bot_spell_settings_repository.h"
@@ -1376,6 +1378,131 @@ bool Bot::AcquireLinkedBot(Client* controller, uint32 origin_character_id, const
 			LogError("Linked bot [{}]: bot_origin_state is not available, not spawned", bot_name);
 			controller->Message(Chat::Red, fmt::format("{} cannot be spawned: the exclusivity table is not available (migration missing?).", bot_name).c_str());
 			return false;
+	}
+}
+
+// nS-botorigin5: a linked bot is an XP recipient only while it really holds the bot reservation of its origin
+// (P2 session, not handing off to the next zone) and is alive. Without Bots:LinkedBotSharing there is no reservation.
+bool Bot::CanReceiveOriginXP() const
+{
+	return RuleB(Bots, LinkedBotXP) && IsLinkedBot() && m_origin_session && m_origin_spawned && !m_origin_handoff &&
+		!m_xp_off && GetHP() > 0;
+}
+
+// One kill share for the origin. The share and con come from Group/Raid::SplitExp (nothing is split again here).
+void Bot::AwardOriginXP(uint64 exp, uint8 conlevel)
+{
+	// leadership XP (20% off the kill for a leader) is not modelled offline: a leading stand-in books nothing, visibly
+	auto* group = GetGroup();
+	auto* raid  = GetRaid();
+	if ((group && group->GetLeader() == this) || (raid && (raid->IsLeader(GetName()) || raid->IsGroupLeader(GetName())))) {
+		LogError("Linked bot [{}]: leads its group/raid, leadership XP is not supported offline, no XP booked for origin [{}]", GetCleanName(), m_origin_character_id);
+		return;
+	}
+
+	if (!m_xp_seq_known) {
+		if (!BotOriginXP::ReadSequence(database, m_origin_character_id, m_origin_session, m_xp_seq)) {
+			m_xp_off = true;
+			LogError("Linked bot [{}]: last_xp_seq of origin [{}] unreadable (botorigin_xp.sql applied? session lost?), XP off for this bot", GetCleanName(), m_origin_character_id);
+			if (GetBotOwner()) {
+				GetBotOwner()->Message(Chat::Red, fmt::format("{}: its XP cannot be booked for the origin character (see zone log).", GetCleanName()).c_str());
+			}
+			return;
+		}
+		m_xp_seq_known = true;
+	}
+
+	// an unconfirmed or failed award is asked again first, with its own sequence; the next kill never overtakes it
+	if (m_xp_pending && !TryOriginAward(m_xp_pending_exp, m_xp_pending_con)) {
+		LogError("Linked bot [{}]: earlier award for origin [{}] still unresolved, kill share {} not booked ({} so far)", GetCleanName(), m_origin_character_id, exp, ++m_xp_skipped);
+		return;
+	}
+
+	if (!m_xp_off) {
+		m_xp_pending_exp = exp;
+		m_xp_pending_con = conlevel;
+		m_xp_pending     = true;
+		TryOriginAward(exp, conlevel);
+	}
+}
+
+bool Bot::TryOriginAward(uint64 exp, uint8 conlevel)
+{
+	const uint64 seq = m_xp_seq + 1;
+	auto out = BotOriginXP::AwardPrivate(
+		m_origin_character_id, m_origin_session, BotOriginState::HolderId(), seq,
+		[this, exp, conlevel](const Experience::StoredProgression& s) {
+			float exp_mod = 1.0f, aa_mod = 1.0f;
+			if (RuleB(Character, EnableCharacterEXPMods)) {   // the origin is not in the zone's modifier map: read its row
+				const auto m = CharacterExpModifiersRepository::GetEXPModifier(database, m_origin_character_id, zone->GetZoneID(), zone->GetInstanceVersion());
+				exp_mod = m.exp_modifier;
+				aa_mod  = m.aa_modifier;
+			}
+			const auto z = KillZoneContext(s.level, exp_mod, aa_mod);
+			return Experience::AwardKill(s, z, exp, conlevel, [&s](uint16 l) { return Experience::ExpForLevel(l, s.base_race, s.class_id); });
+		}
+	);
+
+	switch (out.status) {
+		case BotOriginXP::Status::Ok:
+			m_xp_seq     = seq;
+			m_xp_pending = false;
+			LogInfo("Linked bot [{}]: origin [{}] seq {} exp {} -> {} aaexp -> {} aa points {} level {} -> {}", GetCleanName(), m_origin_character_id, seq, exp, out.award.after.exp, out.award.after.aa_exp, out.award.after.aa_points, out.award.levels_before, out.award.after.level);
+			ApplyOriginXPResult(out.award.level_changed);
+			return true;
+		case BotOriginXP::Status::Replay:
+			m_xp_seq     = seq;
+			m_xp_pending = false;
+			ApplyOriginXPResult(true);
+			return true;
+		case BotOriginXP::Status::Refused:
+			m_xp_off     = true;
+			m_xp_pending = false;
+			LogError("Linked bot [{}]: the state row of origin [{}] refused the XP award (session/holder/sequence), XP off for this bot", GetCleanName(), m_origin_character_id);
+			if (GetBotOwner()) {
+				GetBotOwner()->Message(Chat::Red, fmt::format("{}: XP for the origin character was refused; camp and respawn it.", GetCleanName()).c_str());
+			}
+			return false;
+		default:
+			LogError("Linked bot [{}]: XP award for origin [{}] sequence {} {}", GetCleanName(), m_origin_character_id, seq,
+				out.status == BotOriginXP::Status::Unclear ? "has an unconfirmed commit, asked again before the next kill" : "failed, tried again before the next kill");
+			return false;
+	}
+}
+
+// After the commit: level cache, package-1 rebuild (stats/skills/AAs/spell list), appearance, raid level. No full heal.
+void Bot::ApplyOriginXPResult(bool check_level)
+{
+	if (!check_level) {
+		return;
+	}
+
+	const uint8 old_level = GetLevel();
+	const uint8 new_level = GetOriginLevel();
+	if (!new_level || new_level == old_level || !GetBotOwner()) {
+		return;
+	}
+
+	if (new_level > old_level) {
+		parse->EventBot(EVENT_LEVEL_UP, this, nullptr, std::to_string(new_level - old_level), 0);
+	} else {
+		parse->EventBot(EVENT_LEVEL_DOWN, this, nullptr, std::to_string(old_level - new_level), 0);
+	}
+
+	CalcBotStats(false);
+	SendLevelAppearance();
+
+	const int64 max_hp = CalcMaxHP();
+	if (GetHP() > max_hp) {
+		SetHP(max_hp);
+	}
+
+	SendHPUpdate();
+	SendAppearancePacket(AppearanceType::WhoLevel, new_level, true, true);
+	AI_AddBotSpells(GetBotSpellID());
+
+	if (auto* r = GetRaid()) {
+		r->UpdateLevel(GetName(), new_level);
 	}
 }
 

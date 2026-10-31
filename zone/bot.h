@@ -440,6 +440,11 @@ public:
 	static uint8 ResolveOriginLevel(uint32 origin_character_id);
 	static bool AcquireLinkedBot(Client* controller, uint32 origin_character_id, const std::string& bot_name, uint64& session);
 	bool OriginAllowsSpell(uint16 spell_id) const;
+	// nS-botorigin5: the kill XP of this linked bot goes to its origin character (rule Bots:LinkedBotXP)
+	bool CanReceiveOriginXP() const;
+	void AwardOriginXP(uint64 exp, uint8 conlevel);
+	bool TryOriginAward(uint64 exp, uint8 conlevel);
+	void ApplyOriginXPResult(bool check_level);
 	void LoadOriginSpells();
 	void AddSpellToBotList(
 		int16 iPriority,
@@ -1177,6 +1182,13 @@ private:
 	bool m_origin_spawned = false;
 	bool m_origin_handoff = false;    // the controller is zoning: keep the reservation for the next zone
 	uint32 m_origin_character_id = 0;
+	uint64 m_xp_seq = 0;               // last_xp_seq this bot has seen committed (valid when m_xp_seq_known)
+	bool m_xp_seq_known = false;
+	bool m_xp_pending = false;         // an award whose commit is not confirmed / failed: asked again first, same sequence
+	uint64 m_xp_pending_exp = 0;
+	uint8 m_xp_pending_con = 0;
+	bool m_xp_off = false;             // the state row refused us: no more awards from this bot object
+	uint32 m_xp_skipped = 0;           // kills not booked while an award was pending
 	std::unordered_set<uint16> m_origin_spells;       // spell book + learned disciplines of the origin
 	bool _spawnStatus;
 	Mob* _botOwner;
