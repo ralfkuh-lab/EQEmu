@@ -52,7 +52,7 @@ std::vector<Bot*> Raid::GetRaidBotMembers(uint32 owner)
 			m.member->IsBot()
 			) {
 			auto b_member = m.member->CastToBot();
-			if (owner && b_member->GetBotOwnerCharacterID() == owner) {
+			if (owner && b_member->GetControllerCharacterID() == owner) {
 				raid_members_bots.emplace_back(b_member);
 			} else if (!owner) {
 				raid_members_bots.emplace_back(b_member);
@@ -145,7 +145,7 @@ void Bot::ProcessRaidInvite(Mob* invitee, Client* invitor, bool group_invite) {
 	) {
 		// If the Bot Owner is in our raid we need to be able to invite their Bots
 	}
-	else if (invitee->IsBot() && (invitee->CastToBot()->GetBotOwnerCharacterID() != invitor->CharacterID())) {
+	else if (invitee->IsBot() && (invitee->CastToBot()->GetControllerCharacterID() != invitor->CharacterID())) {
 		invitor->Message(Chat::Red, "%s's owner needs to be in your raid to be able to invite them.", invitee->GetCleanName());
 		return;
 	}

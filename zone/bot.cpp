@@ -17,6 +17,7 @@
 */
 #include "bot.h"
 
+#include "common/bot_origin_state.h"
 #include "common/data_verification.h"
 #include "common/repositories/bot_inventories_repository.h"
 #include "common/repositories/character_alternate_abilities_repository.h"
@@ -45,9 +46,11 @@ Bot::Bot(NPCType *npcTypeData, Client* botOwner) : NPC(npcTypeData, nullptr, glm
 	if (botOwner) {
 		SetBotOwner(botOwner);
 		_botOwnerCharacterID = botOwner->CharacterID();
+		_botControllerCharacterID = _botOwnerCharacterID;
 	} else {
 		SetBotOwner(nullptr);
 		_botOwnerCharacterID = 0;
+		_botControllerCharacterID = 0;
 	}
 
 	m_inv.SetInventoryVersion(EQ::versions::MobVersion::Bot);
@@ -146,15 +149,17 @@ Bot::Bot(
 	double totalPlayTime,
 	uint32 lastZoneId,
 	NPCType *npcTypeData,
-	uint32 originCharacterID
+	uint32 originCharacterID,
+	uint32 controllerCharacterID
 )
 	: NPC(npcTypeData, nullptr, glm::vec4(), Ground, false), rest_timer(1), m_ping_timer(1)
 {
 	GiveNPCTypeData(npcTypeData);
 
 	_botOwnerCharacterID = botOwnerCharacterID;
-	if (_botOwnerCharacterID > 0)
-		SetBotOwner(entity_list.GetClientByCharID(_botOwnerCharacterID));
+	_botControllerCharacterID = controllerCharacterID ? controllerCharacterID : botOwnerCharacterID;
+	if (_botControllerCharacterID > 0)
+		SetBotOwner(entity_list.GetClientByCharID(_botControllerCharacterID));
 
 	m_origin_character_id = originCharacterID;   // resolved once by BotDatabase::LoadBot
 
@@ -493,6 +498,12 @@ Bot::Bot(
 }
 
 Bot::~Bot() {
+	// a bot that was never spawned (load or Spawn failed) gives its reservation back; a spawned one is released by
+	// Depop after its final save — a zone that dies instead leaves the row locked (recovery SQL, never automatic)
+	if (!m_origin_spawned) {
+		ReleaseOriginReservation();
+	}
+
 	AI_Stop();
 	LeaveHealRotationMemberPool();
 	DataBucket::DeleteCachedBuckets(DataBucketLoadType::Bot, GetBotID());
@@ -1319,6 +1330,55 @@ uint8 Bot::GetOriginLevel()
 	return IsLinkedBot() ? ResolveOriginLevel(m_origin_character_id) : 0;
 }
 
+// nS-botorigin2: the gate for spawning a linked bot for someone else (rule Bots:LinkedBotSharing). The controller must
+// share the origin's account or a real guild (no guild is not a shared guild); then the origin's bot_origin_state row is
+// taken. The table missing or a database failure refuses: without the row nothing guarantees the origin is not online.
+bool Bot::AcquireLinkedBot(Client* controller, uint32 origin_character_id, const std::string& bot_name, uint64& session)
+{
+	session = 0;
+
+	const auto& origin = CharacterDataRepository::FindOne(database, origin_character_id);
+	if (!origin.id) {
+		LogError("Linked bot [{}]: origin character [{}] not found, not spawned", bot_name, origin_character_id);
+		controller->Message(Chat::Red, fmt::format("{} cannot be spawned: its origin character was not found.", bot_name).c_str());
+		return false;
+	}
+
+	uint32 origin_guild = 0;
+	auto results = database.QueryDatabase(fmt::format("SELECT `guild_id` FROM `guild_members` WHERE `char_id` = {}", origin_character_id));
+	if (results.Success() && results.RowCount()) {
+		origin_guild = Strings::ToUnsignedInt(results.begin()[0]);
+	}
+
+	const bool same_account = origin.account_id == controller->AccountID();
+	const bool same_guild   = origin_guild && origin_guild != GUILD_NONE && controller->GuildID() == origin_guild;
+	if (!same_account && !same_guild) {
+		controller->Message(Chat::Red, fmt::format("{} belongs to a character of another account and guild; you cannot control it.", bot_name).c_str());
+		return false;
+	}
+
+	switch (BotOriginState::AcquireBot(database, origin_character_id, controller->CharacterID(), session)) {
+		case BotOriginState::Status::Ok:
+			return true;
+		case BotOriginState::Status::Refused: {
+			const auto mode = BotOriginState::Mode(database, origin_character_id);
+			controller->Message(
+				Chat::Red,
+				fmt::format(
+					"{} cannot be spawned: {}.",
+					bot_name,
+					mode == "client" ? "its character is online" : "it is already out (or its zoning handoff is not finished)"
+				).c_str()
+			);
+			return false;
+		}
+		default:
+			LogError("Linked bot [{}]: bot_origin_state is not available, not spawned", bot_name);
+			controller->Message(Chat::Red, fmt::format("{} cannot be spawned: the exclusivity table is not available (migration missing?).", bot_name).c_str());
+			return false;
+	}
+}
+
 // The one level decision for a linked bot, used by the NPCType construction at load and by CalcBotStats.
 uint8 Bot::ResolveOriginLevel(const uint32 origin_character_id)
 {
@@ -1742,7 +1802,7 @@ bool Bot::Process()
 
 	if (GetDepop()) {
 		_botOwner = nullptr;
-		_botOwnerCharacterID = 0;
+		_botControllerCharacterID = 0;
 
 		return false;
 	}
@@ -3672,18 +3732,33 @@ void Bot::Depop() {
 	}
 
 	_botOwner = nullptr;
-	_botOwnerCharacterID = 0;
+	_botControllerCharacterID = 0;   // the persistent owner stays: Save after Depop must not write 0 into bot_data
 
 	NPC::Depop(false);
+
+	ReleaseOriginReservation();
+}
+
+// nS-botorigin2: give the character back (or leave it claimable for the next zone when the controller zones). Only
+// called once the bot's final save is done (Depop follows Save in Zone/Camp).
+void Bot::ReleaseOriginReservation()
+{
+	if (!m_origin_session) {
+		return;
+	}
+
+	BotOriginState::ReleaseBot(database, m_origin_character_id, m_origin_session, m_origin_handoff);
+	m_origin_session = 0;
 }
 
 bool Bot::Spawn(Client* botCharacterOwner) {
 	if (
 		GetBotID() &&
-		_botOwnerCharacterID &&
+		_botControllerCharacterID &&
 		botCharacterOwner &&
-		botCharacterOwner->CharacterID() == _botOwnerCharacterID
+		botCharacterOwner->CharacterID() == _botControllerCharacterID
 	) {
+		m_origin_spawned = true;
 		// Rename the bot name to make sure that Mob::GetName() matches Mob::GetCleanName() so we dont have a bot named "Jesuschrist001"
 		strcpy(name, GetCleanName());
 
@@ -3950,13 +4025,13 @@ void Bot::FillSpawnStruct(NewSpawn_Struct* ns, Mob* ForWho) {
 	}
 }
 
-Bot* Bot::LoadBot(uint32 botID)
+Bot* Bot::LoadBot(uint32 botID, Client* controller)
 {
 	Bot* loaded_bot = nullptr;
 	if (!botID)
 		return loaded_bot;
 
-	if (!database.botdb.LoadBot(botID, loaded_bot)) // TODO: Consider update to message handler
+	if (!database.botdb.LoadBot(botID, loaded_bot, controller)) // TODO: Consider update to message handler
 		return loaded_bot;
 
 	return loaded_bot;
@@ -3988,7 +4063,7 @@ void Bot::LoadAndSpawnAllZonedBots(Client* bot_owner) {
 
 			if (!active_bots.empty()) {
 				for (const auto& bot_id : active_bots) {
-					auto* b = Bot::LoadBot(bot_id);
+					auto* b = Bot::LoadBot(bot_id, bot_owner);
 					if (!b) {
 						continue;
 					}
@@ -4070,7 +4145,8 @@ void Bot::LevelBotWithClient(Client* c, uint8 new_level, bool send_appearance) {
 		const auto &l = entity_list.GetBotsByBotOwnerCharacterID(c->CharacterID());
 
 		for (const auto &e : l) {
-			if (e && (e->GetLevel() != c->GetLevel())) {
+			// nS-botorigin2: a linked bot keeps its origin's level; only the origin's own level-up moves it
+			if (e && !(e->IsLinkedBot() && e->GetOriginCharacterID() != c->CharacterID()) && (e->GetLevel() != c->GetLevel())) {
 				int levels_change = (new_level - e->GetLevel());
 
 				if (levels_change < 0) {
@@ -5803,6 +5879,9 @@ void Bot::ProcessBotOwnerRefDelete(Mob* botOwner) {
 				if (tempBot) {
 					tempBot->SetTarget(nullptr);
 					tempBot->SetBotOwner(nullptr);
+					if (botOwner->CastToClient()->IsZoning()) {
+						tempBot->SetOriginHandoff();
+					}
 					tempBot->Zone();
 				}
 			}
@@ -7268,7 +7347,7 @@ void Bot::ProcessBotGroupInvite(Client* c, std::string const& botName) {
 		}
 
 		if (
-			invitedBot->GetBotOwnerCharacterID() != c->CharacterID() &&
+			invitedBot->GetControllerCharacterID() != c->CharacterID() &&
 			!(
 				c->GetGroup() &&
 				!invitedBot->HasGroup() &&
@@ -7348,6 +7427,7 @@ void Bot::ProcessClientZoneChange(Client* botOwner) {
 			if (tempBot) {
 				Raid* raid = entity_list.GetRaidByBot(tempBot);
 				if (raid) {
+					tempBot->SetOriginHandoff();
 					tempBot->Zone();
 				}
 				else if (tempBot->HasGroup()) {
@@ -7356,8 +7436,10 @@ void Bot::ProcessClientZoneChange(Client* botOwner) {
 						if (botOwner->IsClient()) {
 							// Modified to not only zone bots if you're the leader.
 							// Also zone bots of the non-leader when they change zone.
-							if (tempBot->GetBotOwnerCharacterID() == botOwner->CharacterID() && g->IsGroupMember(botOwner))
+							if (tempBot->GetControllerCharacterID() == botOwner->CharacterID() && g->IsGroupMember(botOwner)) {
+								tempBot->SetOriginHandoff();
 								tempBot->Zone();
+							}
 							else
 								tempBot->Camp();
 						}
@@ -7675,7 +7757,7 @@ std::vector<Bot*> EntityList::GetBotsByBotOwnerCharacterID(uint32 bot_owner_char
 	auto it = bot_list.begin();
 
 	while (it != bot_list.end()) {
-		if (it->second->GetOwner() && it->second->GetBotOwnerCharacterID() == bot_owner_character_id) {
+		if (it->second->GetOwner() && it->second->GetControllerCharacterID() == bot_owner_character_id) {
 			client_bot_list.push_back(it->second);
 		}
 		++it;

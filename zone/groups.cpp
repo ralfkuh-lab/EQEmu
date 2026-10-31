@@ -1272,12 +1272,12 @@ void Client::LeaveGroup() {
 				auto b = entity_list.GetBotByBotID(botID);
 
 				if (b) {
-					if (b->GetBotOwnerCharacterID() == CharacterID()) {
+					if (b->GetControllerCharacterID() == CharacterID()) {
 						MemberCount -= 1;
 					}
 				}
 				else {
-					if (database.botdb.GetOwnerID(botID) == CharacterID()) {
+					if (database.botdb.GetControllerID(botID) == CharacterID()) {
 						MemberCount -= 1;
 					}
 				}
@@ -2666,12 +2666,12 @@ void Group::RemoveClientsBots(Client* c) {
 		auto b = entity_list.GetBotByBotID(botID);
 
 		if (b) {
-			if (b->GetBotOwnerCharacterID() == c->CharacterID()) {
+			if (b->GetControllerCharacterID() == c->CharacterID()) {
 				b->RemoveBotFromGroup(b, this);
 			}
 		}
 		else {
-			if (database.botdb.GetOwnerID(botID) == c->CharacterID()) {
+			if (database.botdb.GetControllerID(botID) == c->CharacterID()) {
 				auto botName = database.botdb.GetBotNameByID(botID);
 
 				for (uint32 i = 0; i < MAX_GROUP_MEMBERS; i++) {

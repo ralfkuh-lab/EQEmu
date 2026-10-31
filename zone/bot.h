@@ -269,7 +269,7 @@ public:
 
 	// Class Constructors
 	Bot(NPCType *npcTypeData, Client* botOwner);
-	Bot(uint32 botID, uint32 botOwnerCharacterID, uint32 botSpellsID, double totalPlayTime, uint32 lastZoneId, NPCType *npcTypeData, uint32 originCharacterID = 0);
+	Bot(uint32 botID, uint32 botOwnerCharacterID, uint32 botSpellsID, double totalPlayTime, uint32 lastZoneId, NPCType *npcTypeData, uint32 originCharacterID = 0, uint32 controllerCharacterID = 0);
 
 	//abstract virtual override function implementations requird by base abstract class
 	bool Death(Mob* killer_mob, int64 damage, uint16 spell_id, EQ::skills::SkillType attack_skill, KilledByTypes killed_by = KilledByTypes::Killed_NPC, bool is_buff_tic = false) override;
@@ -438,6 +438,7 @@ public:
 	uint32 GetOriginCharacterID() const { return m_origin_character_id; }
 	uint8 GetOriginLevel();
 	static uint8 ResolveOriginLevel(uint32 origin_character_id);
+	static bool AcquireLinkedBot(Client* controller, uint32 origin_character_id, const std::string& bot_name, uint64& session);
 	bool OriginAllowsSpell(uint16 spell_id) const;
 	void LoadOriginSpells();
 	void AddSpellToBotList(
@@ -726,7 +727,7 @@ public:
 	inline EQ::InventoryProfile& GetInv() override { return m_inv; }
 
 	// Static Class Methods
-	static Bot* LoadBot(uint32 botID);
+	static Bot* LoadBot(uint32 botID, Client* controller = nullptr);
 	static uint32 SpawnedBotCount(const uint32 owner_id, uint8 class_id = Class::None);
 	static void LevelBotWithClient(Client* client, uint8 level, bool sendlvlapp);
 
@@ -800,7 +801,13 @@ public:
 
 	// "GET" Class Methods
 	uint32 GetBotID() const { return _botID; }
+	// the persistent owner (bot_data.owner_id; for a linked bot its origin character) — what Save writes and what scripts see
 	uint32 GetBotOwnerCharacterID() const { return _botOwnerCharacterID; }
+	// nS-botorigin2: who controls the bot right now (== the owner for an ordinary bot); every runtime comparison uses this
+	uint32 GetControllerCharacterID() const { return _botControllerCharacterID; }
+	void SetOriginReservation(uint64 session) { m_origin_session = session; }
+	void SetOriginHandoff() { m_origin_handoff = m_origin_session != 0; }
+	void ReleaseOriginReservation();
 	uint32 GetBotSpellID() const { return npc_spells_id; }
 	Mob* GetBotOwner() { return this->_botOwner; }
 	uint32 GetBotRangedValue();
@@ -1157,6 +1164,10 @@ private:
 	// Class Members
 	uint32 _botID;
 	uint32 _botOwnerCharacterID;
+	uint32 _botControllerCharacterID = 0;
+	uint64 m_origin_session = 0;      // bot_origin_state session this bot holds, 0 = none
+	bool m_origin_spawned = false;
+	bool m_origin_handoff = false;    // the controller is zoning: keep the reservation for the next zone
 	uint32 m_origin_character_id = 0;
 	std::unordered_set<uint16> m_origin_spells;       // spell book + learned disciplines of the origin
 	bool _spawnStatus;

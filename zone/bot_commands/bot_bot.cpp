@@ -989,7 +989,7 @@ void bot_command_spawn(Client *c, const Seperator *sep)
 		return;
 	}
 
-	auto my_bot = Bot::LoadBot(bot_id);
+	auto my_bot = Bot::LoadBot(bot_id, c);
 
 	if (!my_bot) {
 		c->Message(

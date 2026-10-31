@@ -52,7 +52,8 @@ public:
 	uint32 GetOwnerID(const uint32 bot_id);
 	bool LoadBotID(const std::string& bot_name, uint32& bot_id, uint8& bot_class_id);
 
-	bool LoadBot(const uint32 bot_id, Bot*& loaded_bot);
+	bool LoadBot(const uint32 bot_id, Bot*& loaded_bot, Client* controller = nullptr);
+	uint32 GetControllerID(const uint32 bot_id);
 	bool LoadOriginCharacterID(const uint32 bot_id, uint32& origin_id);
 	uint8 LoadOriginLevel(const uint32 character_id);
 	bool SaveNewBot(Bot* b, uint32& bot_id);

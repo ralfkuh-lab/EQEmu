@@ -615,7 +615,7 @@ int helper_bot_follow_option_chain(Client* bot_owner)
 		bot_owner->GetGroup()->GetBotList(bot_member_list);
 		for (auto bot_member_iter : bot_member_list) {
 
-			if (!bot_member_iter || bot_member_iter->GetBotOwnerCharacterID() != bot_owner->CharacterID() || bot_member_iter == followee || bot_member_iter->GetManualFollow()) {
+			if (!bot_member_iter || bot_member_iter->GetControllerCharacterID() != bot_owner->CharacterID() || bot_member_iter == followee || bot_member_iter->GetManualFollow()) {
 				continue;
 			}
 
@@ -634,7 +634,7 @@ int helper_bot_follow_option_chain(Client* bot_owner)
 		bot_group_iter.second->GetBotList(bot_member_list);
 		for (auto bot_member_iter : bot_member_list) {
 
-			if (!bot_member_iter || bot_member_iter->GetBotOwnerCharacterID() != bot_owner->CharacterID() || bot_member_iter == followee || bot_member_iter->GetManualFollow()) {
+			if (!bot_member_iter || bot_member_iter->GetControllerCharacterID() != bot_owner->CharacterID() || bot_member_iter == followee || bot_member_iter->GetManualFollow()) {
 				continue;
 			}
 

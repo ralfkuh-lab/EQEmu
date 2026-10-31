@@ -2235,6 +2235,7 @@ private:
 	bool npcflag;
 	uint8 npclevel;
 	bool bZoning;
+	uint64 m_origin_session = 0;   // nS-botorigin2: session of the bot_origin_state row this client holds, 0 = untracked
 	bool tgb;
 	bool instalog;
 	int32 last_reported_mana;

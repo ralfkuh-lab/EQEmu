@@ -45,6 +45,7 @@
 #include "common/skill_caps.h"
 #include "common/skills.h"
 #include "common/strings.h"
+#include "common/bot_origin_state.h"
 #include "common/zone_store.h"
 #include "world/clientlist.h"
 #include "world/login_server_list.h"
@@ -954,6 +955,29 @@ bool Client::HandleEnterWorldPacket(const EQApplicationPacket *app) {
 				QueuePacket(pack);
 				safe_delete(pack);
 			}
+		}
+	}
+
+	// nS-botorigin2: every character enters the world through its bot_origin_state row (idle -> client, atomic with a
+	// linked bot spawn; placed after the checks that can still close the connection). A character whose linked bot is out is refused. A missing table or a database error never
+	// keeps a client out (the bookkeeping is then simply absent); only the explicit "bot" answer does.
+	{
+		uint64_t origin_session = 0;
+		if (BotOriginState::AcquireClient(database, charid, is_player_zoning, origin_session) == BotOriginState::Status::Refused) {
+			const auto controller_id = BotOriginState::Controller(database, charid);
+			LogInfo(
+				"Character [{}] is refused: its linked bot is out under controller [{}] (bot_origin_state mode bot); camp the bot first",
+				char_name,
+				controller_id
+			);
+			if (controller_id) {
+				ZSList::Instance()->SendEmoteMessage(
+					database.GetCharNameByID(controller_id).c_str(), 0, 0, Chat::Red,
+					fmt::format("{} cannot log in while {}'s linked bot is out under you. Camp it first.", char_name, char_name).c_str()
+				);
+			}
+			eqs->Close();
+			return true;
 		}
 	}
 

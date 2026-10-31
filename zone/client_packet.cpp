@@ -17,6 +17,7 @@
 */
 #include "client.h"
 
+#include "common/bot_origin_state.h"
 #include "common/data_bucket.h"
 #include "common/data_verification.h"
 #include "common/eqemu_logsys.h"
@@ -1295,6 +1296,10 @@ void Client::Handle_Connect_OP_ZoneEntry(const EQApplicationPacket *app)
 
 	uint32 cid = CharacterID();
 	character_id = cid; /* Global character_id reference */
+
+	// nS-botorigin2: record this zone process as the holder of the character's bot_origin_state row (world made it
+	// 'client'); untracked (session 0) when the row is missing, which only costs the exclusivity bookkeeping
+	BotOriginState::ClaimClient(database, cid, m_origin_session);
 
 	/* Flush and reload factions */
 	database.RemoveTempFactions(this);

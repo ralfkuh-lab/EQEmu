@@ -32,7 +32,7 @@ void bot_command_apply_potion(Client* c, const Seperator* sep)
 	}
 
 	Bot* my_bot = nullptr;
-	if (c->GetTarget() && c->GetTarget()->IsBot() && c->GetTarget()->CastToBot()->GetBotOwnerCharacterID() == c->CharacterID()) {
+	if (c->GetTarget() && c->GetTarget()->IsBot() && c->GetTarget()->CastToBot()->GetControllerCharacterID() == c->CharacterID()) {
 		my_bot = c->GetTarget()->CastToBot();
 	}
 	if (!my_bot) {

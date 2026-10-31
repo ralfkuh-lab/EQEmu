@@ -8569,7 +8569,7 @@ bool Mob::HasBotAttackFlag(Mob* tar) {
 	std::vector<uint32> l = tar->GetBotAttackFlags();
 
 	for (uint32 e : l) {
-		if (IsBot() && e == CastToBot()->GetBotOwnerCharacterID()) {
+		if (IsBot() && e == CastToBot()->GetControllerCharacterID()) {
 			return true;
 		}
 

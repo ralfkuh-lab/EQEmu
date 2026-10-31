@@ -38,7 +38,7 @@ void bot_command_apply_poison(Client* c, const Seperator* sep)
 	if (
 		t &&
 		t->IsBot() &&
-		t->CastToBot()->GetBotOwnerCharacterID() == c->CharacterID() &&
+		t->CastToBot()->GetControllerCharacterID() == c->CharacterID() &&
 		t->GetClass() == Class::Rogue
 		) {
 		my_rogue_bot = t->CastToBot();

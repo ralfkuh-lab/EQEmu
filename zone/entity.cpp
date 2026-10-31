@@ -5130,7 +5130,7 @@ std::vector<Bot *> EntityList::GetBotListByCharacterID(uint32 character_id, uint
 	auto it = bot_list.begin();
 
 	while (it != bot_list.end()) {
-		if (it->second->GetOwner() && it->second->GetBotOwnerCharacterID() == character_id && (!class_id || it->second->GetClass() == class_id)) {
+		if (it->second->GetOwner() && it->second->GetControllerCharacterID() == character_id && (!class_id || it->second->GetClass() == class_id)) {
 			client_bot_list.push_back(it->second);
 		}
 		++it;

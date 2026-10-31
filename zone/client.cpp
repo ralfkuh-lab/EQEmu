@@ -17,6 +17,7 @@
 */
 #include "client.h"
 
+#include "common/bot_origin_state.h"
 #include "common/data_bucket.h"
 #include "common/data_verification.h"
 #include "common/eqemu_logsys.h"
@@ -780,6 +781,9 @@ Client::~Client() {
 	// we save right now, because the client might be zoning and the world
 	// will need this data right away
 	Save(2); // This fails when database destructor is called first on shutdown
+
+	// nS-botorigin2: the reservation ends only after the final save; a zoning client keeps it for the next zone
+	BotOriginState::ReleaseClient(database, CharacterID(), m_origin_session, bZoning);
 
 	safe_delete(task_state);
 	safe_delete(KarmaUpdateTimer);

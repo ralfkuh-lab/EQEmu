@@ -17,6 +17,7 @@
 */
 #include "bot_database.h"
 
+#include "common/bot_origin_state.h"
 #include "common/data_verification.h"
 #include "common/eqemu_logsys.h"
 #include "common/repositories/bot_blocked_buffs_repository.h"
@@ -358,6 +359,24 @@ uint32 BotDatabase::GetOwnerID(const uint32 bot_id)
 	return l.bot_id ? l.owner_id : 0;
 }
 
+// nS-botorigin2: who controls the bot for group bookkeeping while it is not spawned: the controller of a linked bot that
+// is out (bot_origin_state mode bot), else the owner. Only asks the registry when sharing is on.
+uint32 BotDatabase::GetControllerID(const uint32 bot_id)
+{
+	if (RuleB(Bots, LinkedBotSharing)) {
+		auto results = database.QueryDatabase(fmt::format(
+			"SELECT s.`controller_id` FROM `bot_origin_links` l JOIN `bot_origin_state` s ON s.`character_id` = l.`character_id` "
+			"WHERE l.`bot_id` = {} AND s.`mode` = 'bot'",
+			bot_id
+		));
+		if (results.Success() && results.RowCount()) {
+			return Strings::ToUnsignedInt(results.begin()[0]);
+		}
+	}
+
+	return GetOwnerID(bot_id);
+}
+
 bool BotDatabase::LoadBotID(const std::string& bot_name, uint32& bot_id, uint8& bot_class_id)
 {
 	if (bot_name.empty()) {
@@ -418,7 +437,7 @@ uint8 BotDatabase::LoadOriginLevel(const uint32 character_id)
 	return c.id ? c.level : 0;
 }
 
-bool BotDatabase::LoadBot(const uint32 bot_id, Bot*& loaded_bot)
+bool BotDatabase::LoadBot(const uint32 bot_id, Bot*& loaded_bot, Client* controller)
 {
 	if (!bot_id || loaded_bot) {
 		return false;
@@ -436,11 +455,29 @@ bool BotDatabase::LoadBot(const uint32 bot_id, Bot*& loaded_bot)
 		return false;
 	}
 
+	// nS-botorigin2: with sharing on, a linked bot is spawned for a controller of the origin's account or guild, and the
+	// origin's bot_origin_state row is taken (idle -> bot, or the same controller's zoning handoff) BEFORE anything is
+	// constructed. Sharing off: nothing changes, only the origin itself controls it (Bot::Spawn compares the owner).
+	uint32 controller_id = e.owner_id;
+	uint64 origin_session = 0;
+	if (origin_id && controller && RuleB(Bots, LinkedBotSharing)) {
+		if (!Bot::AcquireLinkedBot(controller, origin_id, e.name, origin_session)) {
+			return false;
+		}
+		controller_id = controller->CharacterID();
+	}
+
 	// a linked bot is built at its origin's level; a missing origin keeps the stored level
 	uint8 level = e.level;
 	if (origin_id) {
 		if (const auto origin_level = Bot::ResolveOriginLevel(origin_id)) {
 			level = origin_level;
+		} else if (origin_session) {
+			// sharing is on: progress for the wrong identity is worse than no spawn
+			LogError("Linked bot [{}] ({}): origin character [{}] not found, not spawned", e.name, bot_id, origin_id);
+			controller->Message(Chat::Red, fmt::format("{} cannot be spawned: its origin character was not found.", e.name).c_str());
+			BotOriginState::ReleaseBot(database, origin_id, origin_session, false);
+			return false;
 		} else {
 			LogError("Linked bot [{}] ({}): origin character [{}] not found, keeping level [{}]", e.name, bot_id, origin_id, e.level);
 		}
@@ -502,10 +539,12 @@ bool BotDatabase::LoadBot(const uint32 bot_id, Bot*& loaded_bot)
 		e.time_spawned,
 		e.zone_id,
 		t,
-		origin_id
+		origin_id,
+		controller_id
 	);
 
 	if (loaded_bot) {
+		loaded_bot->SetOriginReservation(origin_session);
 		loaded_bot->SetSurname(e.last_name);
 		loaded_bot->SetTitle(e.title);
 		loaded_bot->SetSuffix(e.suffix);
@@ -585,6 +624,12 @@ bool BotDatabase::SaveBot(Bot* b)
 
 	auto e = BotDataRepository::FindOne(database, b->GetBotID());
 	if (!e.bot_id) {
+		return false;
+	}
+
+	// nS-botorigin2: bot_data.owner_id is the persistent identity; a linked bot's owner is its origin, whoever controls it
+	if (b->IsLinkedBot() && b->GetBotOwnerCharacterID() != b->GetOriginCharacterID()) {
+		LogError("Bot [{}] ({}) not saved: owner [{}] differs from its origin [{}]", b->GetCleanName(), b->GetBotID(), b->GetBotOwnerCharacterID(), b->GetOriginCharacterID());
 		return false;
 	}
 
@@ -1909,12 +1954,20 @@ bool BotDatabase::LoadGroupedBotsByGroupID(const uint32 owner_id, const uint32 g
 		return false;
 	}
 
+	// sharing on: also the linked bots a zoning handoff of this controller left claimable (their bot_data owner is the origin)
+	const std::string linked = RuleB(Bots, LinkedBotSharing) ? fmt::format(
+		" OR `bot_id` IN (SELECT l.`bot_id` FROM `bot_origin_links` l JOIN `bot_origin_state` s ON s.`character_id` = l.`character_id` "
+		"WHERE s.`mode` = 'bot' AND s.`controller_id` = {} AND s.`handoff_ready` = 1)",
+		owner_id
+	) : std::string();
+
 	const auto& l = GroupIdRepository::GetWhere(
 		database,
 		fmt::format(
-			"`group_id` = {} AND `bot_id` != 0 AND `name` IN (SELECT `name` FROM `bot_data` WHERE `owner_id` = {})",
+			"`group_id` = {} AND `bot_id` != 0 AND (`name` IN (SELECT `name` FROM `bot_data` WHERE `owner_id` = {}){})",
 			group_id,
-			owner_id
+			owner_id,
+			linked
 		)
 	);
 
