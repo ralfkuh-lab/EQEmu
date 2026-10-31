@@ -222,6 +222,11 @@ void bot_command_inventory_remove(Client* c, const Seperator* sep)
 		return;
 	}
 
+	if (!my_bot->IsControlledByOwner()) {   // nS-botorigin2: equipment of a shared linked bot belongs to its owner
+		c->Message(Chat::Red, "Only the owner of %s can take items from it.", my_bot->GetCleanName());
+		return;
+	}
+
 	if (!sep->IsNumber(1)) {
 		c->Message(Chat::White, "Slot ID must be a number.");
 		return;

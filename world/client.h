@@ -64,6 +64,7 @@ public:
 	inline uint32		GetLSID()			{ if (cle) { return cle->LSID(); } return 0; }
 	inline const char*	GetLSKey()			{ if (cle) { return cle->GetLSKey(); } return "NOKEY"; }
 	inline uint32		GetCharID()			{ return charid; }
+	inline uint64_t		GetOriginSession()	{ return m_origin_session; }
 	inline const char*	GetCharName()		{ return char_name; }
 	inline EQ::versions::ClientVersion	GetClientVersion()	{ return m_ClientVersion; }
 	inline ClientListEntry* GetCLE()		{ return cle; }
@@ -79,6 +80,7 @@ private:
 	uint32	ip;
 	uint16	port;
 	uint32	charid;
+	uint64_t m_origin_session = 0;   // nS-botorigin2: bot_origin_state session of this entry (0 = none)
 	char	char_name[64];
 	uint32	zone_id;
 	uint32	instance_id;

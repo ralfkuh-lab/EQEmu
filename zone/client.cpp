@@ -780,10 +780,18 @@ Client::~Client() {
 
 	// we save right now, because the client might be zoning and the world
 	// will need this data right away
-	Save(2); // This fails when database destructor is called first on shutdown
+	const bool final_save_ok = Save(2); // This fails when database destructor is called first on shutdown
 
-	// nS-botorigin2: the reservation ends only after the final save; a zoning client keeps it for the next zone
-	BotOriginState::ReleaseClient(database, CharacterID(), m_origin_session, bZoning);
+	// nS-botorigin2: the reservation ends only after a successful final save; a zoning client keeps it for the next
+	// zone (handoff). A failed save leaves the row locked (recovery SQL with the stack down), never a silent release.
+	if (m_origin_session) {
+		if (!final_save_ok) {
+			LogError("Client [{}] ({}): final save failed, bot_origin_state stays locked (session {})", GetCleanName(), CharacterID(), m_origin_session);
+		} else if (!BotOriginState::ReleaseClient(database, CharacterID(), m_origin_session, bZoning)) {
+			LogError("Client [{}] ({}): bot_origin_state release failed (session {})", GetCleanName(), CharacterID(), m_origin_session);
+		}
+		m_origin_session = 0;
+	}
 
 	safe_delete(task_state);
 	safe_delete(KarmaUpdateTimer);
@@ -1090,7 +1098,7 @@ bool Client::Save(uint8 iCommitNow) {
 		}
 	}
 
-	database.SaveCharacterData(this, &m_pp, &m_epp); /* Save Character Data */
+	const bool character_saved = database.SaveCharacterData(this, &m_pp, &m_epp); /* Save Character Data */
 
 	database.SaveCharacterEXPModifier(this);
 
@@ -1100,7 +1108,7 @@ bool Client::Save(uint8 iCommitNow) {
 
 	LogInfo("Save for [{}] took [{}]", GetCleanName(), timer.elapsed());
 
-	return true;
+	return character_saved;   // nS-botorigin2: the final save gates the bot_origin_state release
 }
 
 CLIENTPACKET::CLIENTPACKET()

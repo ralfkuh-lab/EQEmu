@@ -105,6 +105,11 @@ void bot_command_clone(Client *c, const Seperator *sep)
 		return;
 	}
 
+	if (!my_bot->IsControlledByOwner()) {   // nS-botorigin2: cloning copies the owner's equipment
+		c->Message(Chat::Red, "Only the owner of %s can clone it.", my_bot->GetCleanName());
+		return;
+	}
+
 	if (!my_bot->GetBotID()) {
 		c->Message(
 			Chat::White,

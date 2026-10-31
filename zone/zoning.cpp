@@ -43,6 +43,7 @@ void Client::Handle_OP_ZoneChange(const EQApplicationPacket *app) {
 	bZoning = true;
 	if (app->size != sizeof(ZoneChange_Struct)) {
 		LogDebug("Wrong size: OP_ZoneChange, size=[{}], expected [{}]", app->size, sizeof(ZoneChange_Struct));
+		Bot::CancelOriginHandoffs(this);
 		return;
 	}
 
@@ -383,6 +384,7 @@ void Client::SendZoneCancel(ZoneChange_Struct *zc) {
 	//effectively zone them right back to where they were
 	//unless we find a better way to stop the zoning process.
 	cheat_manager.SetExemptStatus(Port, true);
+	Bot::CancelOriginHandoffs(this);   // nS-botorigin2: the refused change leaves no bot waiting in a handoff
 	EQApplicationPacket *outapp = nullptr;
 	outapp = new EQApplicationPacket(OP_ZoneChange, sizeof(ZoneChange_Struct));
 	ZoneChange_Struct *zc2 = (ZoneChange_Struct*)outapp->pBuffer;

@@ -1843,6 +1843,7 @@ void ZoneServer::IncomingClient(Client* client) {
 	s->admin = client->GetAdmin();
 	s->charid = client->GetCharID();
 	s->lsid = client->GetLSID();
+	s->origin_session = client->GetOriginSession();
 
 	if (client->GetCLE()) {
 		s->tellsoff = client->GetCLE()->TellsOff();

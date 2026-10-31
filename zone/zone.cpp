@@ -1435,6 +1435,7 @@ void Zone::AddAuth(ServerZoneIncomingClient_Struct* szic) {
 	zca->charid = szic->charid;
 	zca->lsid = szic->lsid;
 	zca->tellsoff = szic->tellsoff;
+	zca->origin_session = szic->origin_session;
 	strn0cpy(zca->charname, szic->charname, sizeof(zca->charname));
 	strn0cpy(zca->lskey, szic->lskey, sizeof(zca->lskey));
 	zca->stale = false;
@@ -1481,7 +1482,7 @@ void Zone::ResetAuth()
 	}
 }
 
-bool Zone::GetAuth(uint32 iIP, const char* iCharName, uint32* oWID, uint32* oAccID, uint32* oCharID, int16* oStatus, char* oLSKey, bool* oTellsOff) {
+bool Zone::GetAuth(uint32 iIP, const char* iCharName, uint32* oWID, uint32* oAccID, uint32* oCharID, int16* oStatus, char* oLSKey, bool* oTellsOff, uint64* oOriginSession) {
 	LinkedListIterator<ZoneClientAuth_Struct*> iterator(client_auth_list);
 
 	iterator.Reset();
@@ -1498,6 +1499,8 @@ bool Zone::GetAuth(uint32 iIP, const char* iCharName, uint32* oWID, uint32* oAcc
 				*oStatus = zca->admin;
 				if(oTellsOff)
 				*oTellsOff = zca->tellsoff;
+				if(oOriginSession)
+				*oOriginSession = zca->origin_session;
 				zca->stale = true;
 			return true;
 		}

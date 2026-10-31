@@ -114,6 +114,7 @@ void Raid::HandleOfflineBots(uint32 owner) {
 	if (!database.botdb.LoadBotsList(owner, bots_list)) {
 		return;
 	}
+	database.botdb.AppendHandoffBots(owner, bots_list);   // nS-botorigin2: shared linked bots waiting for this controller
 
 	for (const auto& b: bots_list) {
 		if (IsRaidMember(b.bot_name)) {
@@ -264,7 +265,11 @@ void Bot::ProcessBotGroupAdd(Group* group, Raid* raid, Client* client, bool new_
 
 void Client::SpawnRaidBotsOnConnect(Raid* raid) {
 	std::list<BotsAvailableList> bots_list;
-	if (!database.botdb.LoadBotsList(CharacterID(), bots_list) || bots_list.empty()) {
+	if (!database.botdb.LoadBotsList(CharacterID(), bots_list)) {
+		return;
+	}
+	database.botdb.AppendHandoffBots(CharacterID(), bots_list);   // nS-botorigin2
+	if (bots_list.empty()) {
 		return;
 	}
 

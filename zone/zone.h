@@ -87,6 +87,7 @@ struct ZoneClientAuth_Struct {
 	char   charname[64];
 	char   lskey[30];
 	bool   stale;
+	uint64 origin_session; // nS-botorigin2
 };
 
 struct ZoneEXPModInfo {
@@ -137,7 +138,8 @@ public:
 		uint32 *oCharID = 0,
 		int16 *oStatus = 0,
 		char *oLSKey = 0,
-		bool *oTellsOff = 0
+		bool *oTellsOff = 0,
+		uint64 *oOriginSession = 0
 	);
 	bool HasGraveyard();
 	bool HasWeather();

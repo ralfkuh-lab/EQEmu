@@ -958,12 +958,15 @@ bool Client::HandleEnterWorldPacket(const EQApplicationPacket *app) {
 		}
 	}
 
-	// nS-botorigin2: every character enters the world through its bot_origin_state row (idle -> client, atomic with a
-	// linked bot spawn; placed after the checks that can still close the connection). A character whose linked bot is out is refused. A missing table or a database error never
-	// keeps a client out (the bookkeeping is then simply absent); only the explicit "bot" answer does.
-	{
-		uint64_t origin_session = 0;
-		if (BotOriginState::AcquireClient(database, charid, is_player_zoning, origin_session) == BotOriginState::Status::Refused) {
+	// nS-botorigin2: with Bots:LinkedBotSharing on (read once at process start), every character enters the world through
+	// its bot_origin_state row (idle -> client, atomic with a linked bot spawn); the session goes to the zone inside
+	// ServerOP_ZoneIncClient. Placed after the checks that can still close the connection. Refused: its linked bot is out.
+	// Unavailable (table missing / database error): with sharing on nobody enters untracked, the connection is closed.
+	// Sharing off: nothing here, no database access (package 1 behaviour).
+	if (BotOriginState::Enabled()) {
+		m_origin_session = 0;
+		const auto status = BotOriginState::AcquireClient(database, charid, is_player_zoning, m_origin_session);
+		if (status == BotOriginState::Status::Refused) {
 			const auto controller_id = BotOriginState::Controller(database, charid);
 			LogInfo(
 				"Character [{}] is refused: its linked bot is out under controller [{}] (bot_origin_state mode bot); camp the bot first",
@@ -976,6 +979,11 @@ bool Client::HandleEnterWorldPacket(const EQApplicationPacket *app) {
 					fmt::format("{} cannot log in while {}'s linked bot is out under you. Camp it first.", char_name, char_name).c_str()
 				);
 			}
+			eqs->Close();
+			return true;
+		}
+		if (status != BotOriginState::Status::Ok) {
+			LogError("Character [{}] is refused: bot_origin_state is not available while Bots:LinkedBotSharing is on", char_name);
 			eqs->Close();
 			return true;
 		}

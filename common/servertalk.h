@@ -481,6 +481,7 @@ struct ServerZoneIncomingClient_Struct {
 	bool	tellsoff;
 	char	charname[64];
 	char	lskey[30];
+	uint64	origin_session; // nS-botorigin2: bot_origin_state session world made for this entry (0 = none / sharing off)
 };
 
 struct ServerZoneDropClient_Struct

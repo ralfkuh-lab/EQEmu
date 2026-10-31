@@ -501,7 +501,7 @@ Bot::~Bot() {
 	// a bot that was never spawned (load or Spawn failed) gives its reservation back; a spawned one is released by
 	// Depop after its final save — a zone that dies instead leaves the row locked (recovery SQL, never automatic)
 	if (!m_origin_spawned) {
-		ReleaseOriginReservation();
+		ReleaseOriginReservation(true);   // nothing was ever written for this spawn attempt
 	}
 
 	AI_Stop();
@@ -1574,6 +1574,12 @@ bool Bot::DeleteBot()
 {
 	auto bot_owner = GetBotOwner();
 	if (!bot_owner) {
+		return false;
+	}
+
+	// nS-botorigin2: deleting is an ownership operation, not part of controlling a shared linked bot
+	if (!IsControlledByOwner()) {
+		bot_owner->Message(Chat::Red, "Only the owner of %s can delete it.", GetCleanName());
 		return false;
 	}
 
@@ -3735,30 +3741,45 @@ void Bot::Depop() {
 	_botControllerCharacterID = 0;   // the persistent owner stays: Save after Depop must not write 0 into bot_data
 
 	NPC::Depop(false);
-
-	ReleaseOriginReservation();
 }
 
 // nS-botorigin2: give the character back (or leave it claimable for the next zone when the controller zones). Only
-// called once the bot's final save is done (Depop follows Save in Zone/Camp).
-void Bot::ReleaseOriginReservation()
+// after the bot's final save succeeded; a failed save or release leaves the row locked and is logged, never ignored.
+void Bot::ReleaseOriginReservation(bool final_save_ok)
 {
 	if (!m_origin_session) {
 		return;
 	}
 
-	BotOriginState::ReleaseBot(database, m_origin_character_id, m_origin_session, m_origin_handoff);
+	if (!final_save_ok) {
+		LogError("Linked bot [{}]: final save failed, bot_origin_state of character [{}] stays locked (session {})", GetCleanName(), m_origin_character_id, m_origin_session);
+	} else if (!BotOriginState::ReleaseBot(database, m_origin_character_id, m_origin_session, m_origin_handoff)) {
+		LogError("Linked bot [{}]: bot_origin_state release of character [{}] failed (session {})", GetCleanName(), m_origin_character_id, m_origin_session);
+	}
+
 	m_origin_session = 0;
 }
 
+void Bot::CancelOriginHandoffs(Client* controller)
+{
+	if (controller && BotOriginState::Enabled()) {
+		BotOriginState::CancelHandoffs(database, controller->CharacterID());
+	}
+}
+
 bool Bot::Spawn(Client* botCharacterOwner) {
+	// nS-botorigin2: with sharing on a linked bot spawns only with its own valid reservation and a live controller
+	// that is the one it was reserved for
+	const bool linked_gate = !(IsLinkedBot() && BotOriginState::Enabled()) ||
+		(m_origin_session && GetBotOwner() && GetBotOwner() == botCharacterOwner);
+
 	if (
+		linked_gate &&
 		GetBotID() &&
 		_botControllerCharacterID &&
 		botCharacterOwner &&
 		botCharacterOwner->CharacterID() == _botControllerCharacterID
 	) {
-		m_origin_spawned = true;
 		// Rename the bot name to make sure that Mob::GetName() matches Mob::GetCleanName() so we dont have a bot named "Jesuschrist001"
 		strcpy(name, GetCleanName());
 
@@ -3785,7 +3806,14 @@ bool Bot::Spawn(Client* botCharacterOwner) {
 					GetCleanName()
 				).c_str()
 			);
+
+			// a linked bot never goes out with a failed save: the caller deletes it, the reservation returns to idle
+			if (IsLinkedBot() && BotOriginState::Enabled()) {
+				return false;
+			}
 		}
+
+		m_origin_spawned = true;
 
 		// Spawn the bot at the bot owner's loc
 		m_Position.x = botCharacterOwner->GetX();
@@ -4071,6 +4099,7 @@ void Bot::LoadAndSpawnAllZonedBots(Client* bot_owner) {
 					if (bot_spawn_limit >= 0 && spawned_bots_count >= bot_spawn_limit) {
 						Group::RemoveFromGroup(b);
 						g->UpdatePlayer(bot_owner);
+						safe_delete(b);   // nS-botorigin2: gives a loaded linked bot's reservation back
 						continue;
 					}
 
@@ -4083,6 +4112,7 @@ void Bot::LoadAndSpawnAllZonedBots(Client* bot_owner) {
 					) {
 						Group::RemoveFromGroup(b);
 						g->UpdatePlayer(bot_owner);
+						safe_delete(b);
 						continue;
 					}
 
@@ -4407,6 +4437,7 @@ void Bot::FinishTrade(Client* client, BotTradeType trade_type, int16 chosen_slot
 	if (
 		!client ||
 		GetOwner() != client ||
+		!IsControlledByOwner() ||   // nS-botorigin2: no trades with a shared linked bot (equipment is the owner's)
 		client->GetTradeskillObject() ||
 		client->trade->state == Trading
 	) {
@@ -5878,7 +5909,10 @@ void Bot::ProcessBotOwnerRefDelete(Mob* botOwner) {
 				Bot* tempBot = *botListItr;
 				if (tempBot) {
 					tempBot->SetTarget(nullptr);
-					tempBot->SetBotOwner(nullptr);
+					// a reserved (linked) bot keeps its controller until Zone() has saved it: Save() needs the owner
+					if (!tempBot->HasOriginReservation()) {
+						tempBot->SetBotOwner(nullptr);
+					}
 					if (botOwner->CastToClient()->IsZoning()) {
 						tempBot->SetOriginHandoff();
 					}
@@ -7141,14 +7175,16 @@ void Bot::Camp(bool save_to_database) {
 
 	LeaveHealRotationMemberPool();
 
+	bool saved = false;
 	if (save_to_database) {
-		Save();
+		saved = Save();
 	}
 
 	if (HasGroup() || HasRaid()) {
 		Zone();
 	} else {
 		Depop();
+		ReleaseOriginReservation(saved);
 	}
 }
 
@@ -7160,8 +7196,9 @@ void Bot::Zone() {
 		GetGroup()->MemberZoned(this);
 	}
 
-	Save();
+	const bool saved = Save();
 	Depop();
+	ReleaseOriginReservation(saved);
 }
 
 bool Bot::IsAtRange(Mob *target) {

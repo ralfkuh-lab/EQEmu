@@ -727,7 +727,7 @@ public:
 	inline EQ::InventoryProfile& GetInv() override { return m_inv; }
 
 	// Static Class Methods
-	static Bot* LoadBot(uint32 botID, Client* controller = nullptr);
+	static Bot* LoadBot(uint32 botID, Client* controller);
 	static uint32 SpawnedBotCount(const uint32 owner_id, uint8 class_id = Class::None);
 	static void LevelBotWithClient(Client* client, uint8 level, bool sendlvlapp);
 
@@ -805,9 +805,17 @@ public:
 	uint32 GetBotOwnerCharacterID() const { return _botOwnerCharacterID; }
 	// nS-botorigin2: who controls the bot right now (== the owner for an ordinary bot); every runtime comparison uses this
 	uint32 GetControllerCharacterID() const { return _botControllerCharacterID; }
+	// false while a shared (linked) bot is controlled by someone other than its owner: ownership operations (delete,
+	// taking equipment out, trades, clone) then belong to the persistent owner only; combat/control goes by controller
+	bool IsControlledByOwner() const { return _botControllerCharacterID == _botOwnerCharacterID; }
 	void SetOriginReservation(uint64 session) { m_origin_session = session; }
+	bool HasOriginReservation() const { return m_origin_session != 0; }
 	void SetOriginHandoff() { m_origin_handoff = m_origin_session != 0; }
-	void ReleaseOriginReservation();
+	// Give the character back (or leave it claimable for the next zone). Only with a successful final save; otherwise
+	// the row stays locked (recovery SQL, stack down) and the failure is logged.
+	void ReleaseOriginReservation(bool final_save_ok);
+	// a zone change of `controller` was refused: bots waiting in a handoff for it go back to idle
+	static void CancelOriginHandoffs(Client* controller);
 	uint32 GetBotSpellID() const { return npc_spells_id; }
 	Mob* GetBotOwner() { return this->_botOwner; }
 	uint32 GetBotRangedValue();

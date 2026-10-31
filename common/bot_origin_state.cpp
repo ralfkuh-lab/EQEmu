@@ -2,6 +2,7 @@
 
 #include "common/database.h"
 #include "common/eqemu_logsys.h"
+#include "common/rulesys.h"
 
 #include <fmt/format.h>
 #include <random>
@@ -31,6 +32,13 @@ bool EnsureRow(Database& db, uint32_t character_id)
 	return Run(db, fmt::format("INSERT IGNORE INTO `bot_origin_state` (`character_id`) VALUES ({})", character_id));
 }
 
+}
+
+bool BotOriginState::Enabled()
+{
+	static const bool enabled = RuleB(Bots, LinkedBotSharing);
+
+	return enabled;
 }
 
 uint64_t BotOriginState::NewSession()
@@ -115,27 +123,22 @@ BotOriginState::Status BotOriginState::AcquireClient(Database& db, uint32_t char
 	return Status::Ok;
 }
 
-bool BotOriginState::ClaimClient(Database& db, uint32_t character_id, uint64_t& session)
+BotOriginState::Status BotOriginState::ClaimClient(Database& db, uint32_t character_id, uint64_t session)
 {
-	session = 0;
+	if (!session) {
+		return Status::Refused;
+	}
+
+	uint32_t affected = 0;
 	if (!Run(db, fmt::format(
-		"UPDATE `bot_origin_state` SET `holder_id` = {}, `handoff_ready` = 0 WHERE `character_id` = {} AND `mode` = 'client'",
-		HolderId(), character_id
-	))) {
-		return false;
+		"UPDATE `bot_origin_state` SET `holder_id` = {}, `handoff_ready` = 0 "
+		"WHERE `character_id` = {} AND `mode` = 'client' AND `session_id` = {} AND `handoff_ready` = 1",
+		HolderId(), character_id, session
+	), &affected)) {
+		return Status::Unavailable;
 	}
 
-	// the update may change nothing (same holder again): the session is read either way
-	auto results = db.QueryDatabase(fmt::format(
-		"SELECT `session_id` FROM `bot_origin_state` WHERE `character_id` = {} AND `mode` = 'client'", character_id
-	));
-	if (!results.Success() || !results.RowCount()) {
-		return false;
-	}
-
-	session = std::stoull(results.begin()[0]);
-
-	return true;
+	return affected == 1 ? Status::Ok : Status::Refused;
 }
 
 bool BotOriginState::ReleaseClient(Database& db, uint32_t character_id, uint64_t session, bool zoning)
@@ -146,12 +149,12 @@ bool BotOriginState::ReleaseClient(Database& db, uint32_t character_id, uint64_t
 
 	uint32_t affected = 0;
 	const std::string set = zoning ?
-		"`handoff_ready` = 1" :
+		"`holder_id` = 0, `handoff_ready` = 1" :
 		"`mode` = 'idle', `controller_id` = 0, `session_id` = 0, `holder_id` = 0, `handoff_ready` = 0";
 
 	return Run(db, fmt::format(
-		"UPDATE `bot_origin_state` SET {} WHERE `character_id` = {} AND `mode` = 'client' AND `session_id` = {}",
-		set, character_id, session
+		"UPDATE `bot_origin_state` SET {} WHERE `character_id` = {} AND `mode` = 'client' AND `session_id` = {} AND `holder_id` = {}",
+		set, character_id, session, HolderId()
 	), &affected) && affected == 1;
 }
 
@@ -178,11 +181,11 @@ BotOriginState::Status BotOriginState::AcquireBot(Database& db, uint32_t origin_
 		return Status::Ok;
 	}
 
-	// not idle: the only other way in is a zoning handoff of the same controller
+	// not idle: the only other way in is a zoning handoff of the same controller; the takeover gets a fresh session
 	if (!Run(db, fmt::format(
-		"UPDATE `bot_origin_state` SET `holder_id` = {}, `handoff_ready` = 0 "
+		"UPDATE `bot_origin_state` SET `holder_id` = {}, `session_id` = {}, `handoff_ready` = 0 "
 		"WHERE `character_id` = {} AND `mode` = 'bot' AND `controller_id` = {} AND `handoff_ready` = 1",
-		HolderId(), origin_id, controller_id
+		HolderId(), fresh, origin_id, controller_id
 	), &affected)) {
 		return Status::Unavailable;
 	}
@@ -191,12 +194,7 @@ BotOriginState::Status BotOriginState::AcquireBot(Database& db, uint32_t origin_
 		return Status::Refused;
 	}
 
-	auto results = db.QueryDatabase(fmt::format("SELECT `session_id` FROM `bot_origin_state` WHERE `character_id` = {}", origin_id));
-	if (!results.Success() || !results.RowCount()) {
-		return Status::Unavailable;
-	}
-
-	session = std::stoull(results.begin()[0]);
+	session = fresh;
 
 	return Status::Ok;
 }
@@ -216,4 +214,13 @@ bool BotOriginState::ReleaseBot(Database& db, uint32_t origin_id, uint64_t sessi
 		"UPDATE `bot_origin_state` SET {} WHERE `character_id` = {} AND `mode` = 'bot' AND `session_id` = {} AND `holder_id` = {}",
 		set, origin_id, session, HolderId()
 	), &affected) && affected == 1;
+}
+
+void BotOriginState::CancelHandoffs(Database& db, uint32_t controller_id)
+{
+	Run(db, fmt::format(
+		"UPDATE `bot_origin_state` SET `mode` = 'idle', `controller_id` = 0, `session_id` = 0, `holder_id` = 0, `handoff_ready` = 0 "
+		"WHERE `mode` = 'bot' AND `controller_id` = {} AND `handoff_ready` = 1 AND `holder_id` = 0",
+		controller_id
+	));
 }
