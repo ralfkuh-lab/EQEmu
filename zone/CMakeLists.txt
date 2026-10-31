@@ -40,6 +40,8 @@ set(zone_sources
     encounter.cpp
     entity.cpp
     exp.cpp
+    experience.cpp
+    experience.h
     expedition_request.cpp
     fastmath.cpp
     fearpath.cpp
