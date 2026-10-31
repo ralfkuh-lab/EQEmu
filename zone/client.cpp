@@ -1096,7 +1096,12 @@ bool Client::Save(uint8 iCommitNow) {
 
 	required([&] { database.SaveCharacterTribute(this); });
 	if (IsTaskStateLoaded()) {   // no task state (tasks off) is nothing to save, not a failure
-		required_saved &= SaveTaskState(); /* Save Character Task */
+		// the task manager logs a failed write and still answers true: probe + bool, both must be clean
+		DBErrorProbe task_probe;
+		const bool tasks_ok = SaveTaskState(); /* Save Character Task */
+		if (!tasks_ok || task_probe.Failed()) {
+			required_saved = false;
+		}
 	}
 
 	LogFood("Client::Save - hunger_level: [{}] thirst_level: [{}]", m_pp.hunger_level, m_pp.thirst_level);
@@ -1116,7 +1121,12 @@ bool Client::Save(uint8 iCommitNow) {
 	required([&] { database.SaveCharacterEXPModifier(this); });
 
 	if (RuleB(Bots, Enabled)) {
-		required_saved &= database.botdb.SaveBotSettings(this);
+		// SaveBotSettings(Client) ignores its DELETE result and answers true on an empty list: probe + bool
+		DBErrorProbe settings_probe;
+		const bool settings_ok = database.botdb.SaveBotSettings(this);
+		if (!settings_ok || settings_probe.Failed()) {
+			required_saved = false;
+		}
 	}
 
 	LogInfo("Save for [{}] took [{}]", GetCleanName(), timer.elapsed());

@@ -693,6 +693,7 @@ bool Client::Process() {
 
 /* Just a set of actions preformed all over in Client::Process */
 void Client::OnDisconnect(bool hard_disconnect) {
+	ClearZoneEntryClaim();   // nS-botorigin2: a pending bot_origin_state claim dies with the connection
 	if (hard_disconnect) {
 		LeaveGroup();
 

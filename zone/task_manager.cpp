@@ -321,6 +321,7 @@ bool TaskManager::SaveClientState(Client *client, ClientTaskState *cts)
 			const auto task_data = GetTaskData(task_id);
 
 			int slot = active_task.slot;
+			bool task_write_failed = false;   // nS-botorigin2: a lost task write keeps the dirty flag, the next save retries it
 			if (active_task.updated) {
 
 				LogTasks(
@@ -344,6 +345,7 @@ bool TaskManager::SaveClientState(Client *client, ClientTaskState *cts)
 				auto results = database.QueryDatabase(query);
 				if (!results.Success()) {
 					LogError(ERR_MYSQLERROR, results.ErrorMessage().c_str());
+					task_write_failed = true;
 				}
 				else {
 					active_task.updated = false;
@@ -402,7 +404,9 @@ bool TaskManager::SaveClientState(Client *client, ClientTaskState *cts)
 				continue;
 			}
 
-			active_task.updated = false;
+			if (!task_write_failed) {
+				active_task.updated = false;
+			}
 			for (int activity_index = 0; activity_index < task_data->activity_count; ++activity_index) {
 				active_task.activity[activity_index].updated = false;
 			}

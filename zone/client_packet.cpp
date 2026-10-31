@@ -1271,7 +1271,19 @@ void Client::ClearZoneEntryClaim()
 // synchronous per attempt.
 void Client::ZoneEntryClaimTick()
 {
-	if (!m_zone_entry_claim.Pending() || !m_zone_entry_retry_timer.Check()) {
+	if (!m_zone_entry_claim.Pending()) {
+		return;
+	}
+
+	// a pending entry lives only on a live, still connecting connection: a dropped socket / linkdead / kicked client
+	// never claims, loads a profile or takes the reservation (the source's handoff stays untouched)
+	if (client_state != CLIENT_CONNECTING || !eqs->CheckState(ESTABLISHED)) {
+		LogInfo("Client [{}] ({}): connection lost while its bot_origin_state claim was pending, entry dropped", GetCleanName(), character_id);
+		ClearZoneEntryClaim();
+		return;
+	}
+
+	if (!m_zone_entry_retry_timer.Check()) {
 		return;
 	}
 
