@@ -384,18 +384,30 @@ bool BotDatabase::LoadBotID(const std::string& bot_name, uint32& bot_id, uint8& 
 	return true;
 }
 
-// nS-botorigin1: the character a linked bot stands in for (table bot_origin_links), 0 for an ordinary bot or when
-// the table does not exist yet.
-uint32 BotDatabase::LoadOriginCharacterID(const uint32 bot_id)
+// nS-botorigin1: the character a linked bot stands in for (table bot_origin_links). origin_id is 0 for an ordinary
+// bot: no row, or the table does not exist yet (MySQL 1146). Any OTHER SQL error returns false — the caller must
+// refuse the load: a linked bot must never silently become an ordinary one with the full automatic grant.
+bool BotDatabase::LoadOriginCharacterID(const uint32 bot_id, uint32& origin_id)
 {
+	origin_id = 0;
+
 	auto results = database.QueryDatabase(
 		fmt::format("SELECT `character_id` FROM `bot_origin_links` WHERE `bot_id` = {}", bot_id)
 	);
-	if (!results.Success() || !results.RowCount()) {
-		return 0;
+	if (!results.Success()) {
+		if (results.ErrorNumber() == 1146) {
+			return true;
+		}
+
+		LogError("Bot [{}]: the origin registry (bot_origin_links) could not be read (error {}: {})", bot_id, results.ErrorNumber(), results.ErrorMessage());
+		return false;
 	}
 
-	return Strings::ToUnsignedInt(results.begin()[0]);
+	if (results.RowCount()) {
+		origin_id = Strings::ToUnsignedInt(results.begin()[0]);
+	}
+
+	return true;
 }
 
 // The origin's current level from character_data, 0 when the character is gone.
@@ -417,10 +429,17 @@ bool BotDatabase::LoadBot(const uint32 bot_id, Bot*& loaded_bot)
 		return false;
 	}
 
+	// the origin is resolved ONCE here and handed to the bot; an unreadable registry refuses the load
+	uint32 origin_id = 0;
+	if (!LoadOriginCharacterID(bot_id, origin_id)) {
+		LogError("Bot [{}] ({}) not loaded: its origin registry entry could not be read, so it cannot be told from an ordinary bot", e.name, bot_id);
+		return false;
+	}
+
 	// a linked bot is built at its origin's level; a missing origin keeps the stored level
 	uint8 level = e.level;
-	if (const auto origin_id = LoadOriginCharacterID(bot_id)) {
-		if (const auto origin_level = LoadOriginLevel(origin_id)) {
+	if (origin_id) {
+		if (const auto origin_level = Bot::ResolveOriginLevel(origin_id)) {
 			level = origin_level;
 		} else {
 			LogError("Linked bot [{}] ({}): origin character [{}] not found, keeping level [{}]", e.name, bot_id, origin_id, e.level);
@@ -482,7 +501,8 @@ bool BotDatabase::LoadBot(const uint32 bot_id, Bot*& loaded_bot)
 		e.spells_id,
 		e.time_spawned,
 		e.zone_id,
-		t
+		t,
+		origin_id
 	);
 
 	if (loaded_bot) {
@@ -621,6 +641,9 @@ bool BotDatabase::DeleteBot(const uint32 bot_id)
 	}
 
 	BotDataRepository::DeleteOne(database, bot_id);
+
+	// nS-botorigin1: the registry row goes with the bot; the table may not exist yet (the result is not needed)
+	database.QueryDatabase(fmt::format("DELETE FROM `bot_origin_links` WHERE `bot_id` = {}", bot_id));
 
 	return true;
 }

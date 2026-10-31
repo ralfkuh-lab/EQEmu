@@ -269,7 +269,7 @@ public:
 
 	// Class Constructors
 	Bot(NPCType *npcTypeData, Client* botOwner);
-	Bot(uint32 botID, uint32 botOwnerCharacterID, uint32 botSpellsID, double totalPlayTime, uint32 lastZoneId, NPCType *npcTypeData);
+	Bot(uint32 botID, uint32 botOwnerCharacterID, uint32 botSpellsID, double totalPlayTime, uint32 lastZoneId, NPCType *npcTypeData, uint32 originCharacterID = 0);
 
 	//abstract virtual override function implementations requird by base abstract class
 	bool Death(Mob* killer_mob, int64 damage, uint16 spell_id, EQ::skills::SkillType attack_skill, KilledByTypes killed_by = KilledByTypes::Killed_NPC, bool is_buff_tic = false) override;
@@ -437,6 +437,7 @@ public:
 	bool IsLinkedBot() const { return m_origin_character_id != 0; }
 	uint32 GetOriginCharacterID() const { return m_origin_character_id; }
 	uint8 GetOriginLevel();
+	static uint8 ResolveOriginLevel(uint32 origin_character_id);
 	bool OriginAllowsSpell(uint16 spell_id) const;
 	void LoadOriginSpells();
 	void AddSpellToBotList(

@@ -145,7 +145,8 @@ Bot::Bot(
 	uint32 botSpellsID,
 	double totalPlayTime,
 	uint32 lastZoneId,
-	NPCType *npcTypeData
+	NPCType *npcTypeData,
+	uint32 originCharacterID
 )
 	: NPC(npcTypeData, nullptr, glm::vec4(), Ground, false), rest_timer(1), m_ping_timer(1)
 {
@@ -155,7 +156,7 @@ Bot::Bot(
 	if (_botOwnerCharacterID > 0)
 		SetBotOwner(entity_list.GetClientByCharID(_botOwnerCharacterID));
 
-	m_origin_character_id = database.botdb.LoadOriginCharacterID(botID);
+	m_origin_character_id = originCharacterID;   // resolved once by BotDatabase::LoadBot
 
 	auto bot_owner = GetBotOwner();
 
@@ -1315,15 +1316,17 @@ int32 Bot::GenerateBaseHitPoints() {
 // level in character_data is only saved now and then), else the database; 0 when the origin is unknown.
 uint8 Bot::GetOriginLevel()
 {
-	if (!IsLinkedBot()) {
-		return 0;
-	}
+	return IsLinkedBot() ? ResolveOriginLevel(m_origin_character_id) : 0;
+}
 
-	if (auto* c = entity_list.GetClientByCharID(m_origin_character_id)) {
+// The one level decision for a linked bot, used by the NPCType construction at load and by CalcBotStats.
+uint8 Bot::ResolveOriginLevel(const uint32 origin_character_id)
+{
+	if (auto* c = entity_list.GetClientByCharID(origin_character_id)) {
 		return c->GetLevel();
 	}
 
-	return database.botdb.LoadOriginLevel(m_origin_character_id);
+	return database.botdb.LoadOriginLevel(origin_character_id);
 }
 
 // The origin's spell book plus learned disciplines, read again at every spell list rebuild, so a spell scribed
@@ -1332,12 +1335,23 @@ void Bot::LoadOriginSpells()
 {
 	m_origin_spells.clear();
 
-	for (const auto& e : CharacterSpellsRepository::GetWhere(database, fmt::format("`id` = {}", m_origin_character_id))) {
-		m_origin_spells.insert(e.spell_id);
+	// raw reads: the repositories turn an SQL error into an empty list, which would look like an empty spell book
+	bool read_ok = true;
+	for (const auto* table : { "SELECT `spell_id` FROM `character_spells` WHERE `id` = {}", "SELECT `disc_id` FROM `character_disciplines` WHERE `id` = {}" }) {
+		auto results = database.QueryDatabase(fmt::format(fmt::runtime(table), m_origin_character_id));
+		if (!results.Success()) {
+			read_ok = false;
+			LogError("Linked bot [{}]: the spell book/disciplines of its origin character [{}] could not be read (error {}: {})", GetCleanName(), m_origin_character_id, results.ErrorNumber(), results.ErrorMessage());
+			continue;
+		}
+
+		for (auto row : results) {
+			m_origin_spells.insert(Strings::ToUnsignedInt(row[0]));
+		}
 	}
 
-	for (const auto& e : CharacterDisciplinesRepository::GetWhere(database, fmt::format("`id` = {}", m_origin_character_id))) {
-		m_origin_spells.insert(e.disc_id);
+	if (read_ok && m_origin_spells.empty()) {
+		LogError("Linked bot [{}]: its origin character [{}] has an empty spell book and no disciplines, so it casts nothing (custom clickies excepted)", GetCleanName(), m_origin_character_id);
 	}
 }
 

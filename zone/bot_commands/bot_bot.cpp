@@ -995,7 +995,7 @@ void bot_command_spawn(Client *c, const Seperator *sep)
 		c->Message(
 			Chat::White,
 			fmt::format(
-				"Invalid bot '{}' (ID {})",
+				"Invalid bot '{}' (ID {}); see the zone log if it is a linked bot",
 				bot_name,
 				bot_id
 			).c_str()
