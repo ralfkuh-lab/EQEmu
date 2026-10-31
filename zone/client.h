@@ -39,6 +39,7 @@ namespace EQ
 
 #include "zone/aggromanager.h"
 #include "zone/bot_structs.h"
+#include "zone/experience.h"
 #include "zone/cheat_manager.h"
 #include "zone/common.h"
 #include "zone/merc.h"
@@ -751,10 +752,11 @@ public:
 	uint64 GetExperienceForKill(Mob *against);
 	void AddEXP(ExpSource exp_source, uint64 in_add_exp, uint8 conlevel = 0xFF, bool resexp = false, NPC* npc = nullptr);
 	uint64 CalcEXP(uint8 conlevel = 0xFF, bool ignore_mods = false);
-	void CalculateNormalizedAAExp(uint64 &add_aaxp, uint8 conlevel, bool resexp);
-	void CalculateStandardAAExp(uint64 &add_aaxp, uint8 conlevel, bool resexp);
-	void CalculateLeadershipExp(uint64 &add_exp, uint8 conlevel);
-	void CalculateExp(uint64 in_add_exp, uint64 &add_exp, uint64 &add_aaxp, uint8 conlevel, bool resexp);
+	// inputs of / effects for the value-based core in zone/experience.h
+	Experience::Progression GetExpProgression() const;
+	Experience::ZoneContext GetExpZoneContext();
+	Experience::LeadershipInput GetExpLeadershipInput(uint8 conlevel, bool resexp, Client *&mentoree);
+	void ApplyLeadershipOutcome(const Experience::LeadershipOutcome &o, Client *mentoree);
 	void SetEXP(ExpSource exp_source, uint64 set_exp, uint64 set_aaxp, bool resexp = false, NPC* npc = nullptr);
 	void AddLevelBasedExp(ExpSource exp_source, uint8 exp_percentage, uint8 max_level = 0, bool ignore_mods = false);
 	void SetLeadershipEXP(uint64 group_exp, uint64 raid_exp);

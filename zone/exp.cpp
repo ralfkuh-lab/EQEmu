@@ -23,6 +23,7 @@
 #include "common/strings.h"
 #include "zone/bot.h"
 #include "zone/client.h"
+#include "zone/experience.h"
 #include "zone/groups.h"
 #include "zone/lua_parser.h"
 #include "zone/mob.h"
@@ -35,72 +36,6 @@
 extern WorldServer worldserver;
 
 extern QueryServ* QServ;
-
-static uint64 ScaleAAXPBasedOnCurrentAATotal(int earnedAA, uint64 add_aaxp)
-{
-	float baseModifier = RuleR(AA, ModernAAScalingStartPercent);
-	int aaMinimum = RuleI(AA, ModernAAScalingAAMinimum);
-	int aaLimit = RuleI(AA, ModernAAScalingAALimit);
-
-	// Are we within the scaling window?
-	if (earnedAA >= aaLimit || earnedAA < aaMinimum)
-	{
-		LogDebug("Not within AA scaling window");
-
-		// At or past the limit.  We're done.
-		return add_aaxp;
-	}
-
-	// We're not at the limit yet.  How close are we?
-	int remainingAA = aaLimit - earnedAA;
-
-	// We might not always be X - 0
-	int scaleRange = aaLimit - aaMinimum;
-
-	// Normalize and get the effectiveness based on the range and the character's
-	// current spent AA.
-	float normalizedScale = (float)remainingAA / scaleRange;
-
-	// Scale.
-	uint64 totalWithExpMod = add_aaxp * (baseModifier / 100) * normalizedScale;
-
-	// Are we so close to the scale limit that we're earning more XP without scaling?  This
-	// will happen when we get very close to the limit.  In this case, just grant the unscaled
-	// amount.
-	if (totalWithExpMod < add_aaxp)
-	{
-		return add_aaxp;
-	}
-
-	Log(Logs::Detail,
-		Logs::None,
-		"Total before the modifier %d :: NewTotal %d :: ScaleRange: %d, SpentAA: %d, RemainingAA: %d, normalizedScale: %0.3f",
-		add_aaxp, totalWithExpMod, scaleRange, earnedAA, remainingAA, normalizedScale);
-
-	return totalWithExpMod;
-}
-
-static uint32 MaxBankedGroupLeadershipPoints(int Level)
-{
-	if(Level < 35)
-		return 4;
-
-	if(Level < 51)
-		return 6;
-
-	return 8;
-}
-
-static uint32 MaxBankedRaidLeadershipPoints(int Level)
-{
-	if(Level < 45)
-		return 6;
-
-	if(Level < 55)
-		return 8;
-
-	return 10;
-}
 
 uint64 Client::CalcEXP(uint8 consider_level, bool ignore_modifiers) {
 	uint64 in_add_exp = EXP_FORMULA;
@@ -213,283 +148,98 @@ uint64 Client::GetExperienceForKill(Mob *against)
 	return 0;
 }
 
-float static GetConLevelModifierPercent(uint8 conlevel)
+Experience::Progression Client::GetExpProgression() const
 {
-	switch (conlevel)
-	{
-	case ConsiderColor::Green:
-		return (float)RuleI(Character, GreenModifier) / 100;
-		break;
-	case ConsiderColor::LightBlue:
-		return (float)RuleI(Character, LightBlueModifier) / 100;
-		break;
-	case ConsiderColor::DarkBlue:
-		return (float)RuleI(Character, BlueModifier) / 100;
-		break;
-	case ConsiderColor::White:
-		return (float)RuleI(Character, WhiteModifier) / 100;
-		break;
-	case ConsiderColor::Yellow:
-		return (float)RuleI(Character, YellowModifier) / 100;
-		break;
-	case ConsiderColor::Red:
-		return (float)RuleI(Character, RedModifier) / 100;
-		break;
-	default:
-		return 0;
-	}
+	return Experience::Progression{
+		.exp_enabled     = IsEXPEnabled(),
+		.level           = GetLevel(),
+		.base_race       = GetBaseRace(),
+		.class_id        = GetClass(),
+		.exp             = GetEXP(),
+		.aa_exp          = GetAAXP(),
+		.aa_points       = m_pp.aapoints,
+		.aa_points_spent = m_pp.aapoints_spent,
+		.per_aa          = m_epp.perAA,
+		.xp_rate         = XPRate
+	};
 }
 
-void Client::CalculateNormalizedAAExp(uint64 &add_aaxp, uint8 conlevel, bool resexp)
+Experience::ZoneContext Client::GetExpZoneContext()
 {
-	// Functionally this is the same as having the case in the switch, but this is
-	// cleaner to read.
-	if (ConsiderColor::Gray == conlevel || resexp)
-	{
-		add_aaxp = 0;
-		return;
-	}
-
-	// For this, we ignore the provided value of add_aaxp because it doesn't
-	// apply.  XP per AA is normalized such that there are X white con kills
-	// per AA.
-
-	uint32 whiteConKillsPerAA = RuleI(AA, NormalizedAANumberOfWhiteConPerAA);
-	uint32 xpPerAA = RuleI(AA, ExpPerPoint);
-
-	float colorModifier = GetConLevelModifierPercent(conlevel);
-	float percentToAAXp = (float)m_epp.perAA / 100;
-
-	// Normalize the amount of AA XP we earned for this kill.
-	add_aaxp = percentToAAXp * (xpPerAA / (whiteConKillsPerAA / colorModifier));
-}
-
-void Client::CalculateStandardAAExp(uint64 &add_aaxp, uint8 conlevel, bool resexp)
-{
-	if (!resexp)
-	{
-		//if XP scaling is based on the con of a monster, do that now.
-		if (RuleB(Character, UseXPConScaling))
-		{
-			if (conlevel != 0xFF && !resexp)
-			{
-				add_aaxp *= GetConLevelModifierPercent(conlevel);
-			}
-		}
-	}	//end !resexp
-
-	float aatotalmod = 1.0;
-	if (zone->newzone_data.zone_exp_multiplier >= 0) {
-		aatotalmod *= zone->newzone_data.zone_exp_multiplier;
-	}
-
-	// Shouldn't race not affect AA XP?
-	if (RuleB(Character, UseRaceClassExpBonuses))
-	{
-		if (GetBaseRace() == Race::Halfling) {
-			aatotalmod *= 1.05;
-		}
-
-		if (GetClass() == Class::Rogue || GetClass() == Class::Warrior) {
-			aatotalmod *= 1.05;
-		}
-	}
-
-	// why wasn't this here? Where should it be?
-	if (zone->IsHotzone())
-	{
-		aatotalmod += RuleR(Zone, HotZoneBonus);
-	}
+	Experience::ZoneContext z{};
+	z.zone_exp_multiplier = zone->newzone_data.zone_exp_multiplier;
+	z.hotzone             = zone->IsHotzone();
 
 	if (RuleB(Zone, LevelBasedEXPMods)) {
-		if (zone->level_exp_mod[GetLevel()].ExpMod) {
-			add_aaxp *= zone->level_exp_mod[GetLevel()].AAExpMod;
-		}
-	}
-
-	if (RuleR(Character, FinalExpMultiplier) >= 0) {
-		add_aaxp *= RuleR(Character, FinalExpMultiplier);
+		z.level_exp_mod    = zone->level_exp_mod[GetLevel()].ExpMod;
+		z.level_aa_exp_mod = zone->level_exp_mod[GetLevel()].AAExpMod;
 	}
 
 	if (RuleB(Character, EnableCharacterEXPMods)) {
-		add_aaxp *= zone->GetAAEXPModifier(this);
+		z.character_exp_mod    = zone->GetEXPModifier(this);
+		z.character_aa_exp_mod = zone->GetAAEXPModifier(this);
 	}
 
-	add_aaxp = (uint64)(RuleR(Character, AAExpMultiplier) * add_aaxp * aatotalmod);
+	return z;
 }
 
-void Client::CalculateLeadershipExp(uint64 &add_exp, uint8 conlevel)
+Experience::LeadershipInput Client::GetExpLeadershipInput(uint8 conlevel, bool resexp, Client *&mentoree)
 {
-	if (IsLeadershipEXPOn() && (conlevel == ConsiderColor::DarkBlue || conlevel == ConsiderColor::White || conlevel == ConsiderColor::Yellow || conlevel == ConsiderColor::Red))
-	{
-		add_exp = static_cast<uint64>(static_cast<float>(add_exp) * 0.8f);
+	Experience::LeadershipInput l{};
 
-		if (GetGroup())
-		{
-			if (m_pp.group_leadership_points < MaxBankedGroupLeadershipPoints(GetLevel())
-				&& RuleI(Character, KillsPerGroupLeadershipAA) > 0)
-			{
-				uint64 exp = GROUP_EXP_PER_POINT / RuleI(Character, KillsPerGroupLeadershipAA);
-				Client *mentoree = GetGroup()->GetMentoree();
-				if (GetGroup()->GetMentorPercent() && mentoree &&
-					mentoree->GetGroupPoints() < MaxBankedGroupLeadershipPoints(mentoree->GetLevel()))
-				{
-					uint64 mentor_exp = exp * (GetGroup()->GetMentorPercent() / 100.0f);
-					exp -= mentor_exp;
-					mentoree->AddLeadershipEXP(mentor_exp, 0); // ends up rounded down
-					mentoree->MessageString(Chat::LeaderShip, GAIN_GROUP_LEADERSHIP_EXP);
-				}
-				if (exp > 0)
-				{
-					// possible if you mentor 100% to the other client
-					AddLeadershipEXP(exp, 0); // ends up rounded up if mentored, no idea how live actually does it
-					MessageString(Chat::LeaderShip, GAIN_GROUP_LEADERSHIP_EXP);
-				}
-			}
-			else
-			{
-				MessageString(Chat::LeaderShip, MAX_GROUP_LEADERSHIP_POINTS);
-			}
-		}
-		else
-		{
-			Raid *raid = GetRaid();
-			// Raid leaders CAN NOT gain group AA XP, other group leaders can though!
-			if (raid->IsLeader(this))
-			{
-				if (m_pp.raid_leadership_points < MaxBankedRaidLeadershipPoints(GetLevel())
-					&& RuleI(Character, KillsPerRaidLeadershipAA) > 0)
-				{
-					AddLeadershipEXP(0, RAID_EXP_PER_POINT / RuleI(Character, KillsPerRaidLeadershipAA));
-					MessageString(Chat::LeaderShip, GAIN_RAID_LEADERSHIP_EXP);
-				}
-				else
-				{
-					MessageString(Chat::LeaderShip, MAX_RAID_LEADERSHIP_POINTS);
-				}
-			}
-			else
-			{
-				if (m_pp.group_leadership_points < MaxBankedGroupLeadershipPoints(GetLevel())
-					&& RuleI(Character, KillsPerGroupLeadershipAA) > 0)
-				{
-					uint32 group_id = raid->GetGroup(this);
-					uint64 exp = GROUP_EXP_PER_POINT / RuleI(Character, KillsPerGroupLeadershipAA);
-					Client *mentoree = raid->GetMentoree(group_id);
-					if (raid->GetMentorPercent(group_id) && mentoree &&
-						mentoree->GetGroupPoints() < MaxBankedGroupLeadershipPoints(mentoree->GetLevel()))
-					{
-						uint64 mentor_exp = exp * (raid->GetMentorPercent(group_id) / 100.0f);
-						exp -= mentor_exp;
-						mentoree->AddLeadershipEXP(mentor_exp, 0);
-						mentoree->MessageString(Chat::LeaderShip, GAIN_GROUP_LEADERSHIP_EXP);
-					}
-					if (exp > 0)
-					{
-						AddLeadershipEXP(exp, 0);
-						MessageString(Chat::LeaderShip, GAIN_GROUP_LEADERSHIP_EXP);
-					}
-				}
-				else
-				{
-					MessageString(Chat::LeaderShip, MAX_GROUP_LEADERSHIP_POINTS);
-				}
-			}
+	if (resexp || !IsLeadershipEXPOn() || !Experience::LeadershipConApplies(conlevel)) {
+		return l;
+	}
+
+	l.on           = true;
+	l.level        = GetLevel();
+	l.group_points = m_pp.group_leadership_points;
+	l.raid_points  = m_pp.raid_leadership_points;
+
+	if (GetGroup()) {
+		l.in_group       = true;
+		l.mentor_percent = GetGroup()->GetMentorPercent();
+		mentoree         = GetGroup()->GetMentoree();
+	}
+	else {
+		Raid *raid = GetRaid();
+		l.raid_leader = raid->IsLeader(this);
+		if (!l.raid_leader) {
+			uint32 group_id  = raid->GetGroup(this);
+			l.mentor_percent = raid->GetMentorPercent(group_id);
+			mentoree         = raid->GetMentoree(group_id);
 		}
 	}
+
+	if (mentoree) {
+		l.has_mentoree           = true;
+		l.mentoree_level         = mentoree->GetLevel();
+		l.mentoree_group_points  = mentoree->GetGroupPoints();
+	}
+
+	return l;
 }
 
-void Client::CalculateExp(uint64 in_add_exp, uint64 &add_exp, uint64 &add_aaxp, uint8 conlevel, bool resexp)
+void Client::ApplyLeadershipOutcome(const Experience::LeadershipOutcome &o, Client *mentoree)
 {
-	add_exp = in_add_exp;
-
-	if (!resexp && (XPRate != 0))
-	{
-		add_exp = static_cast<uint64>(in_add_exp * (static_cast<float>(XPRate) / 100.0f));
+	if (o.mentor_award) {
+		mentoree->AddLeadershipEXP(o.mentor_exp, 0); // ends up rounded down
+		mentoree->MessageString(Chat::LeaderShip, GAIN_GROUP_LEADERSHIP_EXP);
 	}
-
-	// Make sure it was initialized.
-	add_aaxp = 0;
-
-	if (!resexp)
-	{
-		//figure out how much of this goes to AAs
-		add_aaxp = add_exp * m_epp.perAA / 100;
-
-		//take that amount away from regular exp
-		add_exp -= add_aaxp;
-
-		float totalmod = 1.0;
-		float zemmod = 1.0;
-
-		//get modifiers
-		if (RuleR(Character, ExpMultiplier) >= 0) {
-			totalmod *= RuleR(Character, ExpMultiplier);
-		}
-
-		//add the zone exp modifier.
-		if (zone->newzone_data.zone_exp_multiplier >= 0) {
-			zemmod *= zone->newzone_data.zone_exp_multiplier;
-		}
-
-		if (RuleB(Character, UseRaceClassExpBonuses))
-		{
-			if (GetBaseRace() == Race::Halfling) {
-				totalmod *= 1.05;
-			}
-
-			if (GetClass() == Class::Rogue || GetClass() == Class::Warrior) {
-				totalmod *= 1.05;
-			}
-		}
-
-		//add hotzone modifier if one has been set.
-		if (zone->IsHotzone())
-		{
-			totalmod += RuleR(Zone, HotZoneBonus);
-		}
-
-		add_exp = uint64(float(add_exp) * totalmod * zemmod);
-
-		//if XP scaling is based on the con of a monster, do that now.
-		if (RuleB(Character, UseXPConScaling))
-		{
-			if (conlevel != 0xFF && !resexp)
-			{
-				add_exp = add_exp * GetConLevelModifierPercent(conlevel);
-			}
-		}
-
-		// Calculate any changes to leadership experience.
-		CalculateLeadershipExp(add_exp, conlevel);
-	}	//end !resexp
-
-	if (RuleB(Zone, LevelBasedEXPMods)) {
-		if (zone->level_exp_mod[GetLevel()].ExpMod) {
-			add_exp *= zone->level_exp_mod[GetLevel()].ExpMod;
-		}
+	if (o.self_group_award) {
+		AddLeadershipEXP(o.self_group_exp, 0);
+		MessageString(Chat::LeaderShip, GAIN_GROUP_LEADERSHIP_EXP);
 	}
-
-	if (RuleR(Character, FinalExpMultiplier) >= 0) {
-		add_exp *= RuleR(Character, FinalExpMultiplier);
+	if (o.self_raid_award) {
+		AddLeadershipEXP(0, o.self_raid_exp);
+		MessageString(Chat::LeaderShip, GAIN_RAID_LEADERSHIP_EXP);
 	}
-
-	if (RuleB(Character, EnableCharacterEXPMods)) {
-		add_exp *= zone->GetEXPModifier(this);
+	if (o.max_group_msg) {
+		MessageString(Chat::LeaderShip, MAX_GROUP_LEADERSHIP_POINTS);
 	}
-
-	//Enforce Percent XP Cap per kill, if rule is enabled
-	int kill_percent_xp_cap = RuleI(Character, ExperiencePercentCapPerKill);
-	if (kill_percent_xp_cap >= 0) {
-		auto experience_for_level = (GetEXPForLevel(GetLevel() + 1) - GetEXPForLevel(GetLevel()));
-		float exp_percent = (float)((float)add_exp / (float)(GetEXPForLevel(GetLevel() + 1) - GetEXPForLevel(GetLevel()))) * (float)100; //EXP needed for level
-		if (exp_percent > kill_percent_xp_cap) {
-			add_exp = GetEXP() + static_cast<uint64>(std::floor(experience_for_level * (kill_percent_xp_cap / 100.0f)));
-			return;
-		}
+	if (o.max_raid_msg) {
+		MessageString(Chat::LeaderShip, MAX_RAID_LEADERSHIP_POINTS);
 	}
-
-	add_exp = GetEXP() + add_exp;
 }
 
 void Client::AddEXP(ExpSource exp_source, uint64 in_add_exp, uint8 conlevel, bool resexp, NPC* npc) {
@@ -497,76 +247,35 @@ void Client::AddEXP(ExpSource exp_source, uint64 in_add_exp, uint8 conlevel, boo
 		return;
 	}
 
-	uint64 exp = 0;
-	uint64 aaexp = 0;
+	Client *mentoree = nullptr;
+	const auto result = Experience::CalculateKillExp(
+		GetExpProgression(),
+		GetExpZoneContext(),
+		GetExpLeadershipInput(conlevel, resexp, mentoree),
+		[this](uint16 l) { return GetEXPForLevel(l); },
+		[this, &mentoree](const Experience::LeadershipOutcome &o) { ApplyLeadershipOutcome(o, mentoree); },
+		in_add_exp,
+		conlevel,
+		resexp
+	);
 
-	if (m_epp.perAA < 0 || m_epp.perAA > 100) {
-		m_epp.perAA = 0;    // stop exploit with sanity check
+	m_epp.perAA = result.per_aa;
+
+	if (result.aa_cap_reached) {
+		MessageString(Chat::Red, AA_CAP);
 	}
 
-	// Calculate regular XP
-	CalculateExp(in_add_exp, exp, aaexp, conlevel, resexp);
-	// Calculate regular AA XP
-	if (!RuleB(AA, NormalizedAAEnabled))
-	{
-		CalculateStandardAAExp(aaexp, conlevel, resexp);
-	}
-	else
-	{
-		CalculateNormalizedAAExp(aaexp, conlevel, resexp);
+	if (result.aa_over_cap) {
+		MessageString(Chat::Red, OVER_AA_CAP, fmt::format_int(result.aa_cap_value).c_str(), fmt::format_int(result.aa_cap_value).c_str());
+		m_pp.aapoints = result.aa_points;
 	}
 
-	// Are we also doing linear AA acceleration?
-	if (RuleB(AA, ModernAAScalingEnabled) && aaexp > 0)
-	{
-		aaexp = ScaleAAXPBasedOnCurrentAATotal(GetSpentAA() + GetAAPoints(), aaexp);
-	}
-
-	// Check for AA XP Cap
-	if (RuleI(AA, MaxAAEXPPerKill) >= 0 && aaexp > RuleI(AA, MaxAAEXPPerKill)) {
-		aaexp = RuleI(AA, MaxAAEXPPerKill);
-	}
-
-	// Get current AA XP total
-	uint32 had_aaexp = GetAAXP();
-
-	// Add it to the XP we just earned.
-	aaexp += had_aaexp;
-
-	// Make sure our new total (existing + just earned) isn't lower than the
-	// existing total.  If it is, we overflowed the bounds of uint32 and wrapped.
-	// Reset to the existing total.
-	if (aaexp < had_aaexp)
-	{
-		aaexp = had_aaexp;	//watch for wrap
-	}
-
-	// Check for Unused AA Cap.  If at or above cap, set AAs to cap, set aaexp to 0 and set aa percentage to 0.
-	// Doing this here means potentially one kill wasted worth of experience, but easiest to put it here than to rewrite this function.
-	int aa_cap = RuleI(AA, UnusedAAPointCap);
-
-	if (aa_cap >= 0 && aaexp > 0) {
-		if (m_pp.aapoints == aa_cap) {
-			MessageString(Chat::Red, AA_CAP);
-			aaexp = 0;
-			m_epp.perAA = 0;
-		} else if (m_pp.aapoints > aa_cap) {
-			MessageString(Chat::Red, OVER_AA_CAP, fmt::format_int(aa_cap).c_str(), fmt::format_int(aa_cap).c_str());
-			m_pp.aapoints = aa_cap;
-			aaexp = 0;
-			m_epp.perAA = 0;
-		}
-	}
-
-	// AA Sanity Checking for players who set aa exp and deleveled below allowed aa level.
-	if (GetLevel() <= 50 && m_epp.perAA > 0) {
+	if (result.below_aa_level) {
 		Message(Chat::Yellow, "You are below the level allowed to gain AA Experience. AA Experience set to 0%");
-		aaexp = 0;
-		m_epp.perAA = 0;
 	}
 
 	// Now update our character's normal and AA xp
-	SetEXP(exp_source, exp, aaexp, resexp, npc);
+	SetEXP(exp_source, result.exp, result.aa_exp, resexp, npc);
 }
 
 void Client::SetEXP(ExpSource exp_source, uint64 set_exp, uint64 set_aaxp, bool isrezzexp, NPC* npc) {
@@ -683,42 +392,27 @@ void Client::SetEXP(ExpSource exp_source, uint64 set_exp, uint64 set_aaxp, bool 
 		}
 	}
 
-	//check_level represents the level we should be when we have
-	//this ammount of exp (once these loops complete)
-	uint16 check_level = GetLevel()+1;
-	//see if we gained any levels
-	bool level_increase = true;
-	int8 level_count = 0;
+	auto plan = Experience::PlanSetExp(
+		GetLevel(),
+		m_pp.aapoints,
+		set_exp,
+		set_aaxp,
+		max_AAXP,
+		[this](uint16 l) { return GetEXPForLevel(l); },
+		[this]() {
+			if (GetMercenaryID()) {
+				UpdateMercLevel();
+			}
+		}
+	);
 
-	while (set_exp >= GetEXPForLevel(check_level)) {
-		check_level++;
-		if (check_level > 127) {	//hard level cap
-			check_level = 127;
-			break;
-		}
-		level_count++;
-
-		if (GetMercenaryID()) {
-			UpdateMercLevel();
-		}
-	}
-	//see if we lost any levels
-	while (set_exp < GetEXPForLevel(check_level-1)) {
-		check_level--;
-		if (check_level < 2) {	//hard level minimum
-			check_level = 2;
-			break;
-		}
-		level_increase = false;
-		if (GetMercenaryID()) {
-			UpdateMercLevel();
-		}
-	}
-	check_level--;
-
+	bool level_increase = plan.level_increase;
+	int8 level_count = plan.level_count;
+	const uint64 aaxp_in = set_aaxp;
+	set_aaxp = plan.set_aaxp;
 
 	//see if we gained any AAs
-	if (set_aaxp >= max_AAXP) {
+	if (plan.aa_gained) {
 		/*
 			Note: AA exp is stored differently than normal exp.
 			Exp points are only stored in m_pp.expAA until you
@@ -730,23 +424,10 @@ void Client::SetEXP(ExpSource exp_source, uint64 set_exp, uint64 set_aaxp, bool 
 			m_pp.aapoints. In theory it then goes into m_pp.aapoints_spent,
 			but im not sure if we have that in the right spot.
 		*/
-		//record how many points we have
-		uint32 last_unspentAA = m_pp.aapoints;
+		m_pp.aapoints = plan.aa_points;
+		uint32 gained = plan.aa_points_gained;
+		LogDebug("Calculating additional AA Points from AAXP for [{}]: [{}] / [{}] = [{}] points", GetCleanName(), aaxp_in, max_AAXP, (float)aaxp_in / (float)max_AAXP);
 
-		//figure out how many AA points we get from the exp were setting
-		m_pp.aapoints = set_aaxp / max_AAXP;
-		LogDebug("Calculating additional AA Points from AAXP for [{}]: [{}] / [{}] = [{}] points", GetCleanName(), set_aaxp, max_AAXP, (float)set_aaxp / (float)max_AAXP);
-
-		//get remainder exp points, set in PP below
-		set_aaxp = set_aaxp - (max_AAXP * m_pp.aapoints);
-
-		//add in how many points we had
-		m_pp.aapoints += last_unspentAA;
-
-		//figure out how many points were actually gained
-		uint32 gained = (m_pp.aapoints - last_unspentAA);
-
-		//Message(Chat::Yellow, "You have gained %d skill points!!", m_pp.aapoints - last_unspentAA);
 		char val1[20] = { 0 };
 		char val2[20] = { 0 };
 
@@ -770,7 +451,7 @@ void Client::SetEXP(ExpSource exp_source, uint64 set_exp, uint64 set_aaxp, bool 
 
 		/* QS: PlayerLogAARate */
 		if (RuleB(QueryServ, PlayerLogAARate)) {
-			int add_points = (m_pp.aapoints - last_unspentAA);
+			int add_points = gained;
 			std::string query = StringFormat("INSERT INTO `qs_player_aa_rate_hourly` (char_id, aa_count, hour_time) VALUES (%i, %i, UNIX_TIMESTAMP() - MOD(UNIX_TIMESTAMP(), 3600)) ON DUPLICATE KEY UPDATE `aa_count` = `aa_count` + %i", CharacterID(), add_points, add_points);
 			QServ->SendQuery(query.c_str());
 		}
@@ -778,28 +459,13 @@ void Client::SetEXP(ExpSource exp_source, uint64 set_exp, uint64 set_aaxp, bool 
 		//Message(Chat::Yellow, "You now have %d skill points available to spend.", m_pp.aapoints);
 	}
 
-	uint8 max_level = RuleI(Character, MaxExpLevel) + 1;
+	Experience::ApplyMaxLevel(plan, GetLevel(), GetClientMaxLevel(), [this](uint16 l) { return GetEXPForLevel(l); });
 
-	if (max_level <= 1) {
-		max_level = RuleI(Character, MaxLevel) + 1;
-	}
+	uint16 check_level = plan.check_level;
+	uint8 max_level = plan.max_level;
+	set_exp = plan.set_exp;
 
-	auto client_max_level = GetClientMaxLevel();
-	if (client_max_level) {
-		max_level = client_max_level + 1;
-	}
-
-	if (check_level > max_level) {
-		check_level = max_level;
-
-		if (RuleB(Character, KeepLevelOverMax)) {
-			set_exp = GetEXPForLevel(GetLevel()+1);
-		} else {
-			set_exp = GetEXPForLevel(max_level);
-		}
-	}
-
-	if ((GetLevel() != check_level) && !(check_level >= max_level)) {
+	if (plan.change_level) {
 		char val1[20]={0};
 		if (level_increase) {
 			if (level_count == 1) {
@@ -828,13 +494,7 @@ void Client::SetEXP(ExpSource exp_source, uint64 set_exp, uint64 set_aaxp, bool 
 		}
 	}
 
-	//If were at max level then stop gaining experience if we make it to the cap
-	if (GetLevel() == max_level - 1){
-		uint32 expneeded = GetEXPForLevel(max_level);
-		if (set_exp > expneeded) {
-			set_exp = expneeded;
-		}
-	}
+	set_exp = Experience::FinalizeSetExp(GetLevel(), max_level, set_exp, [this](uint16 l) { return GetEXPForLevel(l); });
 
 	if (parse->PlayerHasQuestSub(EVENT_EXP_GAIN) && m_pp.exp != set_exp) {
 		parse->EventPlayer(EVENT_EXP_GAIN, this, std::to_string(set_exp - m_pp.exp), 0);
@@ -900,15 +560,9 @@ void Client::SetLevel(uint8 set_level, bool command)
 		}
 	}
 
-	if (set_level > m_pp.level2) {
-		if (m_pp.level2 == 0) {
-			m_pp.points += 5;
-		} else {
-			m_pp.points += (5 * (set_level - m_pp.level2));
-		}
-
-		m_pp.level2 = set_level;
-	}
+	const auto training = Experience::ApplyLevelTraining(m_pp.level2, m_pp.points, set_level);
+	m_pp.level2 = training.level2;
+	m_pp.points = training.points;
 
 	if (set_level > m_pp.level) {
 		int levels_gained = (set_level - m_pp.level);
@@ -1010,80 +664,7 @@ uint32 Client::GetEXPForLevel(uint16 check_level)
 	}
 #endif
 
-	uint16 check_levelm1 = check_level-1;
-	float mod;
-	if (check_level < 31)
-		mod = 1.0;
-	else if (check_level < 36)
-		mod = 1.1;
-	else if (check_level < 41)
-		mod = 1.2;
-	else if (check_level < 46)
-		mod = 1.3;
-	else if (check_level < 52)
-		mod = 1.4;
-	else if (check_level < 53)
-		mod = 1.5;
-	else if (check_level < 54)
-		mod = 1.6;
-	else if (check_level < 55)
-		mod = 1.7;
-	else if (check_level < 56)
-		mod = 1.9;
-	else if (check_level < 57)
-		mod = 2.1;
-	else if (check_level < 58)
-		mod = 2.3;
-	else if (check_level < 59)
-		mod = 2.5;
-	else if (check_level < 60)
-		mod = 2.7;
-	else if (check_level < 61)
-		mod = 3.0;
-	else
-		mod = 3.1;
-
-	float base = (check_levelm1)*(check_levelm1)*(check_levelm1);
-
-	mod *= 1000;
-
-	uint32 finalxp = uint32(base * mod);
-
-	if(RuleB(Character,UseOldRaceExpPenalties))
-	{
-		float racemod = 1.0;
-		if(GetBaseRace() == Race::Troll || GetBaseRace() == Race::Iksar) {
-			racemod = 1.2;
-		} else if(GetBaseRace() == Race::Ogre) {
-			racemod = 1.15;
-		} else if(GetBaseRace() == Race::Barbarian) {
-			racemod = 1.05;
-		} else if(GetBaseRace() == Race::Halfling) {
-			racemod = 0.95;
-		}
-
-		finalxp = uint64(finalxp * racemod);
-	}
-
-	if(RuleB(Character,UseOldClassExpPenalties))
-	{
-		float classmod = 1.0;
-		if(GetClass() == Class::Paladin || GetClass() == Class::ShadowKnight || GetClass() == Class::Ranger || GetClass() == Class::Bard) {
-			classmod = 1.4;
-		} else if(GetClass() == Class::Monk) {
-			classmod = 1.2;
-		} else if(GetClass() == Class::Wizard || GetClass() == Class::Enchanter || GetClass() == Class::Magician || GetClass() == Class::Necromancer) {
-			classmod = 1.1;
-		} else if(GetClass() == Class::Rogue) {
-			classmod = 0.91;
-		} else if(GetClass() == Class::Warrior) {
-			classmod = 0.9;
-		}
-
-		finalxp = uint64(finalxp * classmod);
-	}
-
-	return finalxp;
+	return Experience::ExpForLevel(check_level, GetBaseRace(), GetClass());
 }
 
 void Client::AddLevelBasedExp(ExpSource exp_source, uint8 exp_percentage, uint8 max_level, bool ignore_mods)
@@ -1315,5 +896,5 @@ uint32 Client::GetRequiredAAExperience() {
 	}
 #endif
 
-	return RuleI(AA, ExpPerPoint);
+	return Experience::RequiredAAExperience();
 }
