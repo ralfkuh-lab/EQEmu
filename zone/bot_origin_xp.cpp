@@ -10,6 +10,28 @@
 
 namespace {
 
+const char *kProfileColumns =
+	"`level`, `level2`, `race`, `class`, `exp`, `exp_enabled`, `aa_exp`, `aa_points`, `aa_points_spent`, `e_percent_to_aa`, `points`, `leadership_exp_on`";
+
+template <class Row>
+Experience::StoredProgression ParseProfile(Row row)
+{
+	Experience::StoredProgression s{};
+	s.level             = Strings::ToUnsignedInt(row[0]);
+	s.level2            = Strings::ToUnsignedInt(row[1]);
+	s.base_race         = Strings::ToUnsignedInt(row[2]);
+	s.class_id          = Strings::ToUnsignedInt(row[3]);
+	s.exp               = Strings::ToUnsignedInt(row[4]);
+	s.exp_enabled       = Strings::ToInt(row[5]) != 0;
+	s.aa_exp            = Strings::ToUnsignedInt(row[6]);
+	s.aa_points         = Strings::ToUnsignedInt(row[7]);
+	s.aa_points_spent   = Strings::ToUnsignedInt(row[8]);
+	s.per_aa            = Strings::ToUnsignedInt(row[9]);
+	s.points            = Strings::ToUnsignedInt(row[10]);
+	s.leadership_active = Strings::ToInt(row[11]) != 0;
+	return s;
+}
+
 // Every statement of the transaction: connection must still be the one BEGIN ran on, retry off.
 struct Tx {
 	Database &db;
@@ -64,6 +86,35 @@ struct Tx {
 	}
 };
 
+}
+
+bool BotOriginXP::ReadCharacterModifiers(Database &tx_db, uint32_t origin_id, uint32_t zone_id, int16_t instance_version, float &exp_mod, float &aa_mod)
+{
+	exp_mod = 1.0f;
+	aa_mod  = 1.0f;
+
+	if (tx_db.GetStatus() != DBcore::Connected) {
+		return false;
+	}
+
+	// same selection as CharacterExpModifiersRepository::GetEXPModifier, but an SQL error is an error, not "no row"
+	auto r = tx_db.QueryDatabase(fmt::format(
+		"SELECT `aa_modifier`, `exp_modifier` FROM `character_exp_modifiers` WHERE `character_id` = {} AND "
+		"(`zone_id` = {} OR `zone_id` = 0) AND (`instance_version` = {} OR `instance_version` = -1) "
+		"ORDER BY `zone_id`, `instance_version` DESC LIMIT 1", origin_id, zone_id, instance_version
+	), false);
+	if (!r.Success() || tx_db.GetStatus() != DBcore::Connected) {
+		LogError("bot_origin_xp: character_exp_modifiers of origin {} unreadable (error {}: {})", origin_id, r.ErrorNumber(), r.ErrorMessage());
+		return false;
+	}
+
+	if (r.RowCount()) {
+		auto row = r.begin();
+		aa_mod   = Strings::ToFloat(row[0]);
+		exp_mod  = Strings::ToFloat(row[1]);
+	}
+
+	return true;
 }
 
 Database *BotOriginXP::Connection()
@@ -157,6 +208,12 @@ BotOriginXP::Outcome BotOriginXP::Award(
 		}
 
 		if (seq == last_seq) {
+			// already committed by an earlier, unconfirmed attempt: hand back the stored progression for the rebuild
+			if (!tx.Exec(fmt::format("SELECT {} FROM `character_data` WHERE `id` = {}", kProfileColumns, origin_id), r) || !r.RowCount()) {
+				tx.Rollback();
+				return out;   // Failed: ask again
+			}
+			out.award.after = ParseProfile(r.begin());
 			tx.Rollback();
 			out.status = Status::Replay;
 			return out;
@@ -169,31 +226,23 @@ BotOriginXP::Outcome BotOriginXP::Award(
 		}
 	}
 
-	if (!tx.Exec(fmt::format(
-		"SELECT `level`, `level2`, `race`, `class`, `exp`, `exp_enabled`, `aa_exp`, `aa_points`, `aa_points_spent`, "
-		"`e_percent_to_aa`, `points` FROM `character_data` WHERE `id` = {} FOR UPDATE", origin_id
-	), r) || !r.RowCount()) {
+	if (!tx.Exec(fmt::format("SELECT {} FROM `character_data` WHERE `id` = {} FOR UPDATE", kProfileColumns, origin_id), r) || !r.RowCount()) {
 		tx.Rollback();
 		return out;
 	}
 
-	Experience::StoredProgression s{};
-	{
-		auto row = r.begin();
-		s.level           = Strings::ToUnsignedInt(row[0]);
-		s.level2          = Strings::ToUnsignedInt(row[1]);
-		s.base_race       = Strings::ToUnsignedInt(row[2]);
-		s.class_id        = Strings::ToUnsignedInt(row[3]);
-		s.exp             = Strings::ToUnsignedInt(row[4]);
-		s.exp_enabled     = Strings::ToInt(row[5]) != 0;
-		s.aa_exp          = Strings::ToUnsignedInt(row[6]);
-		s.aa_points       = Strings::ToUnsignedInt(row[7]);
-		s.aa_points_spent = Strings::ToUnsignedInt(row[8]);
-		s.per_aa          = Strings::ToUnsignedInt(row[9]);
-		s.points          = Strings::ToUnsignedInt(row[10]);
+	const auto s = ParseProfile(r.begin());
+
+	const auto result = compute(s, db);
+	if (result.kind != ComputeResult::Kind::Award || db.GetStatus() != DBcore::Connected) {
+		tx.Rollback();
+		if (result.kind == ComputeResult::Kind::Skip) {
+			out.status = Status::Skipped;
+		}
+		return out;
 	}
 
-	const auto award = compute(s);
+	const auto &award = result.award;
 
 	// 2. targeted writes: only the XP columns, only when something changed
 	if (award.changed) {
@@ -233,4 +282,100 @@ BotOriginXP::Outcome BotOriginXP::Award(
 	out.award  = award;
 
 	return out;
+}
+
+bool BotOriginXP::Ledger::Queue(const Kill &kill, const Hooks &h)
+{
+	if (m_queue.size() >= kMaxQueued) {
+		if (!m_overflow) {
+			m_overflow = true;
+			h.tell(fmt::format("{} unbooked XP shares are waiting, further kills are NOT booked until the database recovers", kMaxQueued));
+		}
+		return false;
+	}
+
+	m_queue.push_back(kill);
+	Process(h);
+
+	return true;
+}
+
+bool BotOriginXP::Ledger::Process(const Hooks &h)
+{
+	if (m_rebuild_level && h.rebuild(m_rebuild_level)) {
+		m_rebuild_level = 0;
+	}
+
+	while (!m_queue.empty() && !m_off) {
+		if (!m_seq_known) {
+			if (!h.read_sequence(m_seq)) {
+				if (!m_told) {
+					m_told = true;
+					h.tell("last_xp_seq unreadable (botorigin_xp.sql applied? database down?); XP shares wait in the queue");
+				}
+				return false;
+			}
+			m_seq_known = true;
+		}
+
+		if (!Book(m_queue.front(), h)) {
+			return false;
+		}
+
+		m_queue.pop_front();
+	}
+
+	if (m_queue.empty()) {
+		m_told     = false;
+		m_overflow = false;
+	}
+
+	return m_queue.empty() && !m_rebuild_level;
+}
+
+// One share, one transaction. true: done with it (booked, replayed or deliberately skipped).
+bool BotOriginXP::Ledger::Book(const Kill &kill, const Hooks &h)
+{
+	const uint64_t seq = m_seq + 1;
+	const auto out     = h.award(seq, kill);
+
+	switch (out.status) {
+		case Status::Ok:
+		case Status::Replay:
+			m_seq  = seq;
+			m_told = false;
+			h.booked(kill, out, seq);
+			Committed(out.award.after.level, h);
+			return true;
+		case Status::Skipped:
+			h.tell("leadership XP applies to the origin as group/raid leader and is not supported for a linked bot: this kill's XP is not booked");
+			return true;
+		case Status::Refused:
+			m_off = true;
+			h.tell(fmt::format("the state row of the origin refused the XP award (session/holder/sequence); {} XP share(s) cannot be booked, camp and respawn the bot", m_queue.size()));
+			return false;
+		default:
+			if (!m_told) {
+				m_told = true;
+				h.tell(fmt::format("XP award sequence {} {}; the shares wait in the queue and are retried", seq,
+					out.status == Status::Unclear ? "has an unconfirmed commit" : "failed"));
+			}
+			return false;
+	}
+}
+
+void BotOriginXP::Ledger::Committed(uint8_t level, const Hooks &h)
+{
+	m_rebuild_level = level;
+	if (h.rebuild(level)) {
+		m_rebuild_level = 0;
+	}
+}
+
+bool BotOriginXP::Ledger::Flush(const Hooks &h)
+{
+	for (int attempt = 0; attempt < 3 && !Process(h); attempt++) {
+	}
+
+	return m_queue.empty() || m_off;
 }

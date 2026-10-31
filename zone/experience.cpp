@@ -688,6 +688,32 @@ LevelTraining ApplyLevelTraining(uint8 level2, uint32 points, uint8 set_level)
 	return {level2, points};
 }
 
+bool LeadershipWouldApply(const LeadershipRole &r)
+{
+	if (!r.leadership_active) {
+		return false;
+	}
+
+	if (r.group_leader && r.group_count > 2) {
+		return true;
+	}
+
+	if (!r.in_raid) {
+		return false;
+	}
+
+	// raid leaders can only gain raid AA XP
+	if (r.raid_leader) {
+		return r.raid_count > 17;
+	}
+
+	if (r.raid_group_id > 11) {   // not in a group
+		return false;
+	}
+
+	return r.raid_group_leader && r.raid_group_count > 2;
+}
+
 KillAward AwardKill(
 	const StoredProgression &s, const ZoneContext &z, uint64 in_add_exp, uint8 conlevel, const ExpForLevelFn &exp_for_level
 )

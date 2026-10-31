@@ -105,6 +105,9 @@ namespace EQ
 class NPC : public Mob
 {
 public:
+	// nS-botorigin5: the kill XP split of this NPC was delivered (see NPC::Death); only used with Bots:LinkedBotXP
+	bool m_exp_split_delivered = false;
+
 	static NPC* SpawnNPC(const char* spawncommand, const glm::vec4& position, Client* client = nullptr);
 	static bool	SpawnZoneController();
 

@@ -176,6 +176,8 @@ namespace Experience {
 		uint32 aa_points, aa_points_spent;   // unspent / spent; the spent ones are never changed
 		uint32 per_aa;                       // character_data.e_percent_to_aa
 		uint32 points;                       // practice points
+		bool   leadership_active;            // character_data.leadership_exp_on; not used by the core, the adapter refuses
+		                                     // a kill where leadership XP would apply (see Bot::OriginLeadershipApplies)
 	};
 
 	struct KillAward {
@@ -185,6 +187,21 @@ namespace Experience {
 		bool               level_changed = false;
 		uint32             aa_points_gained = 0;
 	};
+
+	// Whether leadership XP would apply to a recipient: Client::IsLeadershipEXPOn() as a value function (the recipient's
+	// roles are read by the caller). The offline award does not model leadership XP, so the adapter refuses exactly then.
+	struct LeadershipRole {
+		bool   leadership_active = false;     // character_data.leadership_exp_on
+		bool   group_leader = false;          // leads its group
+		uint32 group_count = 0;
+		bool   in_raid = false;
+		bool   raid_leader = false;
+		uint32 raid_count = 0;
+		uint32 raid_group_id = 0xFFFFFFFF;    // the recipient's raid group, > 11 = none
+		bool   raid_group_leader = false;
+		uint32 raid_group_count = 0;
+	};
+	bool LeadershipWouldApply(const LeadershipRole &r);
 
 	// in_add_exp is the share handed to Client::AddEXP (SplitExp's result), conlevel the group con.
 	// `z` must be the context of the kill zone for the recipient's level (ZoneContextForLevel).

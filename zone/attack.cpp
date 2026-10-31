@@ -2678,7 +2678,11 @@ bool NPC::Death(Mob* killer_mob, int64 damage, uint16 spell, EQ::skills::SkillTy
 
 		if (killer_raid) {
 			if (!is_ldon_treasure && MerchantType == 0) {
-				killer_raid->SplitExp(ExpSource::Kill, final_exp, this);
+				// nS-botorigin5: one delivery per death (linked bot XP must not be booked twice by a repeated Death)
+				if (!RuleB(Bots, LinkedBotXP) || !m_exp_split_delivered) {
+					m_exp_split_delivered = true;
+					killer_raid->SplitExp(ExpSource::Kill, final_exp, this);
+				}
 
 				if (
 					killer_mob &&
@@ -2713,7 +2717,10 @@ bool NPC::Death(Mob* killer_mob, int64 damage, uint16 spell, EQ::skills::SkillTy
 			}
 		} else if (give_exp_client->IsGrouped() && killer_group) {
 			if (!is_ldon_treasure && MerchantType == 0) {
-					killer_group->SplitExp(ExpSource::Kill, final_exp, this);
+					if (!RuleB(Bots, LinkedBotXP) || !m_exp_split_delivered) {
+						m_exp_split_delivered = true;
+						killer_group->SplitExp(ExpSource::Kill, final_exp, this);
+					}
 
 				if (
 					killer_mob &&
