@@ -384,6 +384,28 @@ bool BotDatabase::LoadBotID(const std::string& bot_name, uint32& bot_id, uint8& 
 	return true;
 }
 
+// nS-botorigin1: the character a linked bot stands in for (table bot_origin_links), 0 for an ordinary bot or when
+// the table does not exist yet.
+uint32 BotDatabase::LoadOriginCharacterID(const uint32 bot_id)
+{
+	auto results = database.QueryDatabase(
+		fmt::format("SELECT `character_id` FROM `bot_origin_links` WHERE `bot_id` = {}", bot_id)
+	);
+	if (!results.Success() || !results.RowCount()) {
+		return 0;
+	}
+
+	return Strings::ToUnsignedInt(results.begin()[0]);
+}
+
+// The origin's current level from character_data, 0 when the character is gone.
+uint8 BotDatabase::LoadOriginLevel(const uint32 character_id)
+{
+	const auto& c = CharacterDataRepository::FindOne(database, character_id);
+
+	return c.id ? c.level : 0;
+}
+
 bool BotDatabase::LoadBot(const uint32 bot_id, Bot*& loaded_bot)
 {
 	if (!bot_id || loaded_bot) {
@@ -395,10 +417,20 @@ bool BotDatabase::LoadBot(const uint32 bot_id, Bot*& loaded_bot)
 		return false;
 	}
 
+	// a linked bot is built at its origin's level; a missing origin keeps the stored level
+	uint8 level = e.level;
+	if (const auto origin_id = LoadOriginCharacterID(bot_id)) {
+		if (const auto origin_level = LoadOriginLevel(origin_id)) {
+			level = origin_level;
+		} else {
+			LogError("Linked bot [{}] ({}): origin character [{}] not found, keeping level [{}]", e.name, bot_id, origin_id, e.level);
+		}
+	}
+
 	auto d = Bot::CreateDefaultNPCTypeStructForBot(
 		e.name,
 		e.last_name,
-		e.level,
+		level,
 		e.race,
 		e.class_,
 		e.gender
@@ -408,7 +440,7 @@ bool BotDatabase::LoadBot(const uint32 bot_id, Bot*& loaded_bot)
 		e.spells_id,
 		e.name,
 		e.last_name,
-		e.level,
+		level,
 		e.race,
 		e.class_,
 		e.gender,

@@ -19,6 +19,9 @@
 
 #include "common/data_verification.h"
 #include "common/repositories/bot_inventories_repository.h"
+#include "common/repositories/character_alternate_abilities_repository.h"
+#include "common/repositories/character_disciplines_repository.h"
+#include "common/repositories/character_spells_repository.h"
 #include "common/repositories/bot_spell_settings_repository.h"
 #include "common/repositories/bot_starting_items_repository.h"
 #include "common/repositories/criteria/content_filter_criteria.h"
@@ -151,6 +154,8 @@ Bot::Bot(
 	_botOwnerCharacterID = botOwnerCharacterID;
 	if (_botOwnerCharacterID > 0)
 		SetBotOwner(entity_list.GetClientByCharID(_botOwnerCharacterID));
+
+	m_origin_character_id = database.botdb.LoadOriginCharacterID(botID);
 
 	auto bot_owner = GetBotOwner();
 
@@ -1306,8 +1311,66 @@ int32 Bot::GenerateBaseHitPoints() {
 	return new_base_hp;
 }
 
+// nS-botorigin1: the level a linked bot has — its origin's. The origin's own client is the freshest source (the
+// level in character_data is only saved now and then), else the database; 0 when the origin is unknown.
+uint8 Bot::GetOriginLevel()
+{
+	if (!IsLinkedBot()) {
+		return 0;
+	}
+
+	if (auto* c = entity_list.GetClientByCharID(m_origin_character_id)) {
+		return c->GetLevel();
+	}
+
+	return database.botdb.LoadOriginLevel(m_origin_character_id);
+}
+
+// The origin's spell book plus learned disciplines, read again at every spell list rebuild, so a spell scribed
+// later is enabled at the next rebuild.
+void Bot::LoadOriginSpells()
+{
+	m_origin_spells.clear();
+
+	for (const auto& e : CharacterSpellsRepository::GetWhere(database, fmt::format("`id` = {}", m_origin_character_id))) {
+		m_origin_spells.insert(e.spell_id);
+	}
+
+	for (const auto& e : CharacterDisciplinesRepository::GetWhere(database, fmt::format("`id` = {}", m_origin_character_id))) {
+		m_origin_spells.insert(e.disc_id);
+	}
+}
+
+// A regular class spell is usable when the origin has it in its book (disciplines: learned). The custom clickie
+// spells 44000-44899 (ANPASSUNGEN #32) are not scribed by design; their item gate is checked at cast time.
+bool Bot::OriginAllowsSpell(uint16 spell_id) const
+{
+	if (!IsLinkedBot() || (spell_id >= 44000 && spell_id <= 44899)) {
+		return true;
+	}
+
+	return m_origin_spells.count(spell_id) > 0;
+}
+
 void Bot::LoadAAs() {
 	aa_ranks.clear();
+
+	if (IsLinkedBot()) {
+		// the origin's purchased ranks replace the automatic grant; charges AAs stay locked in bot mode
+		for (const auto& e : CharacterAlternateAbilitiesRepository::GetWhere(database, fmt::format("`id` = {}", m_origin_character_id))) {
+			auto rank = zone->GetAlternateAdvancementRank(e.aa_id);
+			if (!rank || !rank->base_ability || rank->base_ability->charges > 0) {
+				continue;
+			}
+
+			rank = rank->base_ability->GetRankByPointsSpent(e.aa_value);
+			if (rank && rank->level_req <= GetLevel() && CanUseAlternateAdvancementRank(rank)) {
+				SetAA(e.aa_id, e.aa_value);
+			}
+		}
+
+		return;
+	}
 
 	int id = 0;
 	int points = 0;
@@ -7369,8 +7432,17 @@ void Bot::CalcBotStats(bool showtext) {
 		GetBotOwner()->Message(Chat::Yellow, "Unless you are experiencing heavy lag, you should delete and remake this bot.");
 	}*/
 
-	if (GetBotOwner()->GetLevel() != GetLevel())
-		SetLevel(GetBotOwner()->GetLevel());
+	uint8 level = GetBotOwner()->GetLevel();
+	if (IsLinkedBot()) {
+		if (const auto origin_level = GetOriginLevel()) {
+			level = origin_level;
+		} else {
+			LogError("Linked bot [{}]: origin character [{}] not found, using the owner's level", GetCleanName(), GetOriginCharacterID());
+		}
+	}
+
+	if (level != GetLevel())
+		SetLevel(level);
 
 	for (int sindex = 0; sindex <= EQ::skills::HIGHEST_SKILL; ++sindex) {
 		skills[sindex] = SkillCaps::Instance()->GetSkillCap(GetClass(), (EQ::skills::SkillType)sindex, GetLevel()).cap;

@@ -2202,6 +2202,10 @@ bool Bot::AI_AddBotSpells(uint32 bot_spell_id) {
 	AIBot_spells_enforced.clear();
 	AIBot_spells_by_type.clear();
 
+	if (IsLinkedBot()) {
+		LoadOriginSpells();
+	}
+
 	if (!bot_spell_id) {
 		AIautocastspell_timer->Disable();
 		return false;
@@ -2615,7 +2619,7 @@ void Bot::AddSpellToBotList(
 	std::string in_bucket_value,
 	uint8 in_bucket_comparison
 ) {
-	if (!IsValidSpell(in_spell_id)) {
+	if (!IsValidSpell(in_spell_id) || !OriginAllowsSpell(in_spell_id)) {
 		return;
 	}
 
@@ -2661,7 +2665,7 @@ void Bot::AddSpellToBotEnforceList(
 	std::string bucket_value,
 	uint8 bucket_comparison
 ) {
-	if (!IsValidSpell(iSpellID)) {
+	if (!IsValidSpell(iSpellID) || !OriginAllowsSpell(iSpellID)) {
 		return;
 	}
 

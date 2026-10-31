@@ -30,6 +30,8 @@
 #include "zone/raids.h"
 #include "zone/string_ids.h"
 #include "zone/worldserver.h"
+
+#include <unordered_set>
 #include "zone/zonedb.h"
 
 constexpr uint32 BOT_KEEP_ALIVE_INTERVAL = 5000; // 5 seconds
@@ -429,6 +431,14 @@ public:
 	void DoItemClick(const EQ::ItemData* inst, uint16 slot_id);
 
 	bool AI_AddBotSpells(uint32 bot_spell_id);
+
+	// Linked bot (table bot_origin_links, nS-botorigin1): the stand-in of an AI character, its "origin".
+	// Level, purchased AAs and usable spells come from the origin; every ordinary bot has origin id 0.
+	bool IsLinkedBot() const { return m_origin_character_id != 0; }
+	uint32 GetOriginCharacterID() const { return m_origin_character_id; }
+	uint8 GetOriginLevel();
+	bool OriginAllowsSpell(uint16 spell_id) const;
+	void LoadOriginSpells();
 	void AddSpellToBotList(
 		int16 iPriority,
 		uint16 iSpellID,
@@ -1146,6 +1156,8 @@ private:
 	// Class Members
 	uint32 _botID;
 	uint32 _botOwnerCharacterID;
+	uint32 m_origin_character_id = 0;
+	std::unordered_set<uint16> m_origin_spells;       // spell book + learned disciplines of the origin
 	bool _spawnStatus;
 	Mob* _botOwner;
 	bool _botCharmer;
