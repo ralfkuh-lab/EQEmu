@@ -30,6 +30,16 @@
 
 namespace mysql { class PreparedStmt; }
 
+// nS-botorigin2: did any query of the calling thread fail between construction and Failed()? Lets a save give its
+// void/repository-based parts a result of their own (other threads' failures never count).
+class DBErrorProbe {
+public:
+	DBErrorProbe();
+	bool Failed() const;
+private:
+	uint64_t m_start;
+};
+
 class DBcore
 {
 public:
@@ -44,7 +54,10 @@ public:
 	eStatus GetStatus() { return pStatus; }
 	// every query that finally failed in this process (all DBcore instances); a save compares it before/after to know
 	// that nothing in it failed, including the void wrappers (nS-botorigin2)
+	// DIAGNOSTICS ONLY (log lines); never a release authority — it mixes in every thread's failures
 	static uint64_t FailedQueryCount();
+	// failed queries of the CALLING thread only
+	static uint64_t ThreadFailedQueryCount();
 	MySQLRequestResult QueryDatabase(const char *query, uint32 querylen, bool retryOnFailureOnce = true);
 	MySQLRequestResult QueryDatabase(const std::string& query, bool retryOnFailureOnce = true);
 	MySQLRequestResult QueryDatabaseMulti(const std::string &query);

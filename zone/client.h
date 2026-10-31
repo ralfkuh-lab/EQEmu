@@ -77,6 +77,7 @@ namespace EQ
 #include <cfloat>
 #include <set>
 #include <algorithm>
+#include "common/bot_origin_claim.h"
 #include <memory>
 #include <deque>
 
@@ -2237,10 +2238,16 @@ private:
 	bool bZoning;
 	uint64 m_origin_session = 0;   // nS-botorigin2: session of the bot_origin_state row this client holds, 0 = untracked
 	uint64 m_origin_auth_session = 0;                       // session from the zone auth, kept for the claim retries
-	bool m_zone_entry_retrying = false;                     // a refused claim is being retried
-	int m_zone_entry_attempts = 0;
+	// pending bot_origin_state claim of the zone entry (sharing on): while pending NO packet of this connection is handled,
+	// only the timer continues (ZoneEntryClaimTick); packet copy, flags, counter and timer are cleared together
+	BotOriginState::PendingClaim m_zone_entry_claim;
+	bool m_zone_entry_resuming = false;                     // the stored OP_ZoneEntry runs again after a successful claim
 	Timer m_zone_entry_retry_timer{100};
-	std::unique_ptr<EQApplicationPacket> m_zone_entry_retry; // the OP_ZoneEntry to run again
+	std::unique_ptr<EQApplicationPacket> m_zone_entry_retry; // the original OP_ZoneEntry (identity: its auth, its name)
+	void ClearZoneEntryClaim();
+public:
+	void ZoneEntryClaimTick();
+private:
 	bool tgb;
 	bool instalog;
 	int32 last_reported_mana;

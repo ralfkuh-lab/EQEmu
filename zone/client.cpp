@@ -995,7 +995,17 @@ bool Client::Save(uint8 iCommitNow) {
 		return false;
 
 	BenchTimer timer;
-	const auto failed_before = DBcore::FailedQueryCount();   // nS-botorigin2: any failed query of this save fails it
+	// nS-botorigin2: the result is the AND of every REQUIRED part (currency, binds, buffs, pet info, timers, tribute, tasks,
+	// character data, exp modifier, bot settings), all still attempted. Void parts get their own result from a probe over
+	// this thread's failed queries inside that part. The optional inventory snapshot is not a required part.
+	bool required_saved = true;
+	auto required = [&](auto&& part) {
+		DBErrorProbe probe;
+		part();
+		if (probe.Failed()) {
+			required_saved = false;
+		}
+	};
 
 	/* Wrote current basics to PP for saves */
 	if (!m_lock_save_position) {
@@ -1025,15 +1035,15 @@ bool Client::Save(uint8 iCommitNow) {
 	}
 
 	/* Save Character Currency */
-	database.SaveCharacterCurrency(CharacterID(), &m_pp);
+	required_saved &= database.SaveCharacterCurrency(CharacterID(), &m_pp);
 
 	// save character binds
 	// this may not need to be called in Save() but it's here for now
 	// to maintain the current behavior
-	database.SaveCharacterBinds(this);
+	required([&] { database.SaveCharacterBinds(this); });
 
 	/* Save Character Buffs */
-	database.SaveBuffs(this);
+	required([&] { database.SaveBuffs(this); });
 
 	/* Total Time Played */
 	TotalSecondsPlayed += (time(nullptr) - m_pp.lastlogin);
@@ -1067,7 +1077,7 @@ bool Client::Save(uint8 iCommitNow) {
 	} else {
 		memset(&m_petinfo, 0, sizeof(struct PetInfo));
 	}
-	database.SavePetInfo(this);
+	required([&] { database.SavePetInfo(this); });
 
 	if(tribute_timer.Enabled()) {
 		m_pp.tribute_time_remaining = tribute_timer.GetRemainingTime();
@@ -1082,10 +1092,12 @@ bool Client::Save(uint8 iCommitNow) {
 	if (m_pp.thirst_level < 0)
 		m_pp.thirst_level = 0;
 
-	p_timers.Store(&database);
+	required_saved &= p_timers.Store(&database);
 
-	database.SaveCharacterTribute(this);
-	SaveTaskState(); /* Save Character Task */
+	required([&] { database.SaveCharacterTribute(this); });
+	if (IsTaskStateLoaded()) {   // no task state (tasks off) is nothing to save, not a failure
+		required_saved &= SaveTaskState(); /* Save Character Task */
+	}
 
 	LogFood("Client::Save - hunger_level: [{}] thirst_level: [{}]", m_pp.hunger_level, m_pp.thirst_level);
 
@@ -1101,15 +1113,19 @@ bool Client::Save(uint8 iCommitNow) {
 
 	const bool character_saved = database.SaveCharacterData(this, &m_pp, &m_epp); /* Save Character Data */
 
-	database.SaveCharacterEXPModifier(this);
+	required([&] { database.SaveCharacterEXPModifier(this); });
 
 	if (RuleB(Bots, Enabled)) {
-		database.botdb.SaveBotSettings(this);
+		required_saved &= database.botdb.SaveBotSettings(this);
 	}
 
 	LogInfo("Save for [{}] took [{}]", GetCleanName(), timer.elapsed());
 
-	return character_saved && DBcore::FailedQueryCount() == failed_before;   // nS-botorigin2: the final save gates the bot_origin_state release
+	if (!(character_saved && required_saved)) {
+		LogError("Save for [{}] incomplete (character data {}, other required parts {}; process-wide failed queries so far: {})", GetCleanName(), character_saved, required_saved, DBcore::FailedQueryCount());
+	}
+
+	return character_saved && required_saved;   // nS-botorigin2: the final save gates the bot_origin_state release
 }
 
 CLIENTPACKET::CLIENTPACKET()

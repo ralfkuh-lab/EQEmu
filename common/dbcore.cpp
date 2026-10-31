@@ -67,9 +67,23 @@ void DBcore::ping()
 
 static std::atomic<uint64_t> g_failed_queries{0};
 
+static thread_local uint64_t t_failed_queries = 0;
+
 uint64_t DBcore::FailedQueryCount()
 {
 	return g_failed_queries.load();
+}
+
+uint64_t DBcore::ThreadFailedQueryCount()
+{
+	return t_failed_queries;
+}
+
+DBErrorProbe::DBErrorProbe() : m_start(DBcore::ThreadFailedQueryCount()) {}
+
+bool DBErrorProbe::Failed() const
+{
+	return DBcore::ThreadFailedQueryCount() != m_start;
 }
 
 MySQLRequestResult DBcore::QueryDatabase(const std::string& query, bool retryOnFailureOnce)
@@ -121,6 +135,7 @@ MySQLRequestResult DBcore::QueryDatabase(const char *query, uint32 querylen, boo
 
 			pStatus = Error;
 			++g_failed_queries;
+		++t_failed_queries;
 
 			auto errorBuffer = new char[MYSQL_ERRMSG_SIZE];
 
@@ -130,6 +145,7 @@ MySQLRequestResult DBcore::QueryDatabase(const char *query, uint32 querylen, boo
 		}
 
 		++g_failed_queries;
+		++t_failed_queries;
 		auto errorBuffer = new char[MYSQL_ERRMSG_SIZE];
 		snprintf(errorBuffer, MYSQL_ERRMSG_SIZE, "#%i: %s", mysql_errno(mysql), mysql_error(mysql));
 

@@ -459,6 +459,13 @@ int Client::HandlePacket(const EQApplicationPacket *app)
 		return true;
 	}
 
+	// nS-botorigin2: a pending bot_origin_state claim handles nothing (no ClientReady/updates before the profile is
+	// even loaded, no second ZoneEntry); only the timer (ZoneEntryClaimTick) continues the entry
+	if (m_zone_entry_claim.BlocksPackets()) {
+		LogDebug("Packet [{}] ignored: zone entry claim pending for [{}]", OpcodeManager::EmuToName(opcode), GetCleanName());
+		return true;
+	}
+
 #if EQDEBUG >= 9
 	std::cout << "Received 0x" << std::hex << std::setw(4) << std::setfill('0') << opcode << ", size=" << std::dec << app->size << std::endl;
 #endif
@@ -1251,6 +1258,43 @@ void Client::Handle_Connect_OP_ZoneComplete(const EQApplicationPacket *app)
 	return;
 }
 
+void Client::ClearZoneEntryClaim()
+{
+	m_zone_entry_claim.Clear();
+	m_zone_entry_resuming = false;
+	m_zone_entry_retry_timer.Disable();
+	m_zone_entry_retry.reset();
+}
+
+// nS-botorigin2: the only continuation of a pending claim (called from Client::Process): one attempt per 100 ms, at most
+// PendingClaim::MaxAttempts; success replays the stored original OP_ZoneEntry, anything else kicks. SQL stays
+// synchronous per attempt.
+void Client::ZoneEntryClaimTick()
+{
+	if (!m_zone_entry_claim.Pending() || !m_zone_entry_retry_timer.Check()) {
+		return;
+	}
+
+	const auto status = BotOriginState::ClaimClient(database, character_id, m_origin_auth_session);
+	switch (m_zone_entry_claim.Tick(status)) {
+		case BotOriginState::PendingClaim::Step::Wait:
+			return;
+		case BotOriginState::PendingClaim::Step::Resume: {
+			m_origin_session = m_origin_auth_session;
+			std::unique_ptr<EQApplicationPacket> original(std::move(m_zone_entry_retry));
+			ClearZoneEntryClaim();
+			m_zone_entry_resuming = true;
+			Handle_Connect_OP_ZoneEntry(original.get());
+			return;
+		}
+		default:
+			LogError("Client [{}] ({}) is not let into the zone: bot_origin_state claim failed (session {}, status {})", GetCleanName(), character_id, m_origin_auth_session, static_cast<int>(status));
+			ClearZoneEntryClaim();
+			Kick("bot_origin_state claim failed");
+			return;
+	}
+}
+
 void Client::Handle_Connect_OP_ZoneEntry(const EQApplicationPacket *app)
 {
 	if (app->size != sizeof(ClientZoneEntry_Struct))
@@ -1273,8 +1317,8 @@ void Client::Handle_Connect_OP_ZoneEntry(const EQApplicationPacket *app)
 	*/
 	Client* client = entity_list.GetClientByName(cze->char_name);
 	uint64 auth_origin_session = m_origin_auth_session;
-	// a retry of a pending bot_origin_state claim re-enters here with the auth already consumed (members are set)
-	if (!m_zone_entry_retrying && !zone->GetAuth(ip, cze->char_name, &WID, &account_id, &character_id, &admin, lskey, &tellsoff, &auth_origin_session)) {
+	// a pending claim ignores every further packet (HandlePacket); the stored original resumes here with its auth consumed
+	if (!m_zone_entry_resuming && !zone->GetAuth(ip, cze->char_name, &WID, &account_id, &character_id, &admin, lskey, &tellsoff, &auth_origin_session)) {
 		LogClientLogin("[{}] failed zone auth check", cze->char_name);
 		if (nullptr != client) {
 			client->Save();
@@ -1287,26 +1331,25 @@ void Client::Handle_Connect_OP_ZoneEntry(const EQApplicationPacket *app)
 	// the session world put into the authenticated zone entry. The previous zone may still be saving: a refused claim
 	// is retried every 100 ms from Client::Process (up to 2 s, non-blocking); no claim = no entry (kicked before
 	// anything is loaded or saved).
-	if (BotOriginState::Enabled()) {
+	if (BotOriginState::Enabled() && !m_zone_entry_resuming) {
 		m_origin_auth_session = auth_origin_session;
 		const auto status = BotOriginState::ClaimClient(database, character_id, auth_origin_session);
-		if (status == BotOriginState::Status::Refused && m_zone_entry_attempts < 20) {
-			++m_zone_entry_attempts;
-			m_zone_entry_retrying = true;
-			m_zone_entry_retry.reset(app->Copy());
-			m_zone_entry_retry_timer.Start(100);
-			return;
-		}
-
-		m_zone_entry_retrying = false;
-		if (status != BotOriginState::Status::Ok) {
-			LogError("Client [{}] ({}) is not let into the zone: bot_origin_state claim failed (session {}, status {})", cze->char_name, character_id, auth_origin_session, static_cast<int>(status));
-			Kick("bot_origin_state claim failed");
-			return;
+		switch (m_zone_entry_claim.Begin(status)) {
+			case BotOriginState::PendingClaim::Step::Wait:
+				m_zone_entry_retry.reset(app->Copy());
+				m_zone_entry_retry_timer.Start(100);
+				return;
+			case BotOriginState::PendingClaim::Step::Proceed:
+				break;
+			default:
+				LogError("Client [{}] ({}) is not let into the zone: bot_origin_state claim failed (session {}, status {})", cze->char_name, character_id, auth_origin_session, static_cast<int>(status));
+				Kick("bot_origin_state claim failed");
+				return;
 		}
 
 		m_origin_session = auth_origin_session;
 	}
+	m_zone_entry_resuming = false;
 
 	strcpy(name, cze->char_name);
 	/* Check for Client Spoofing */

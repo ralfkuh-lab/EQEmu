@@ -1541,9 +1541,11 @@ bool Bot::Save()
 	if (!bot_owner)
 		return false;
 
-	// nS-botorigin2: the result covers every write of this save (buffs, timers, stance, settings, pet incl. its buffs and
-	// items): the release of a shared bot's reservation depends on it, so a failed query anywhere makes it false
-	const auto failed_before = DBcore::FailedQueryCount();
+	// nS-botorigin2: the result is the AND of every required write of this save (bot row, buffs, timers, stance,
+	// settings, blocked buffs, pet incl. its buffs and items); all of them are still attempted. The release of a shared
+	// bot's reservation depends on it. Only this thread's failed queries count, never a process-wide counter.
+	DBErrorProbe probe;
+	bool all_saved = true;
 
 	if (!GetBotID()) { // New bot record
 		uint32 bot_id = 0;
@@ -1559,19 +1561,29 @@ bool Bot::Save()
 	}
 
 	// All of these continue to process if any fail
-	database.botdb.SaveBuffs(this);
-	database.botdb.SaveTimers(this);
-	database.botdb.SaveStance(this);
-	database.botdb.SaveBotSettings(this);
+	all_saved &= database.botdb.SaveBuffs(this);
+	all_saved &= database.botdb.SaveTimers(this);
+	all_saved &= database.botdb.SaveStance(this);
+	all_saved &= database.botdb.SaveBotSettings(this);
 
 	if (RuleB(Bots, AllowBotBlockedBuffs)) {
-		database.botdb.SaveBotBlockedBuffs(this);
+		all_saved &= database.botdb.SaveBotBlockedBuffs(this);
 	}
 
-	if (!SavePet())
+	if (!SavePet()) {
 		bot_owner->Message(Chat::White, "Failed to save pet for '%s'", GetCleanName());
+		all_saved = false;
+	}
 
-	return DBcore::FailedQueryCount() == failed_before;
+	if (probe.Failed()) {
+		all_saved = false;   // a repository-based part failed without saying so
+	}
+
+	if (!all_saved) {
+		LogError("Bot [{}] ({}): save incomplete (process-wide failed queries so far: {})", GetCleanName(), GetBotID(), DBcore::FailedQueryCount());
+	}
+
+	return all_saved;
 }
 
 bool Bot::DeleteBot()
@@ -1741,7 +1753,7 @@ bool Bot::SavePet()
 
 	NPC *pet_inst = GetPet()->CastToNPC();
 	if (!pet_inst->GetPetSpellID() || !IsValidSpell(pet_inst->GetPetSpellID())) {
-		return false;
+		return true;   // nS-botorigin2: a pet without a valid spell is not persistable, an explicit no-op (not a failed save)
 	}
 
 	auto bot_owner = GetBotOwner();
@@ -1766,10 +1778,11 @@ bool Bot::SavePet()
 		return false;
 	}
 
-	database.botdb.SavePetBuffs(GetBotID(), pet_buffs);
-	database.botdb.SavePetItems(GetBotID(), pet_items);
+	bool saved = true;
+	saved &= database.botdb.SavePetBuffs(GetBotID(), pet_buffs);
+	saved &= database.botdb.SavePetItems(GetBotID(), pet_items);
 
-	return true;
+	return saved;
 }
 
 bool Bot::DeletePet()

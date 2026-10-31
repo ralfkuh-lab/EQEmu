@@ -608,10 +608,7 @@ bool Client::Process() {
 
 
 	/************ Get all packets from packet manager out queue and process them ************/
-	if (m_zone_entry_retry && m_zone_entry_retry_timer.Check()) {   // nS-botorigin2: pending bot_origin_state claim
-		std::unique_ptr<EQApplicationPacket> again(std::move(m_zone_entry_retry));
-		Handle_Connect_OP_ZoneEntry(again.get());
-	}
+	ZoneEntryClaimTick();   // nS-botorigin2: pending bot_origin_state claim
 
 	EQApplicationPacket *app = nullptr;
 	if (!eqs->CheckState(CLOSING))
