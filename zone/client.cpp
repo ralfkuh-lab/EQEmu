@@ -994,7 +994,7 @@ void Client::RemoveExpendedAA(int aa_id)
 // character comes first, bot or client, starts with the resurrection resources. Applied once the character is in the
 // zone (profile and buffs loaded), saved synchronously, and only then is recovery_pending cleared: a crash in between
 // repeats the sickness, it never releases the character healthy.
-void Client::ApplyLinkedDeathRecovery()
+bool Client::ApplyLinkedDeathRecovery()
 {
 	const bool use_old_resurrection = (
 		RuleB(Character, UseOldRaceRezEffects) &&
@@ -1013,16 +1013,27 @@ void Client::ApplyLinkedDeathRecovery()
 	SetHP(GetMaxHP() / 5);
 	SetMana(0);
 
+	// Model A pet rule: the bot's pet died with it, so the character does not come back with an older pet either (the one
+	// loaded with the profile is dismissed and its saved snapshot removed); a charmed pet is not a summoned one and stays
+	if (auto* pet = GetPet(); pet && !pet->Charmed()) {
+		pet->Depop();
+	}
+
+	bool pet_gone = true;
+	for (const char* table : {"character_pet_buffs", "character_pet_inventory", "character_pet_info"}) {
+		pet_gone = database.QueryDatabase(fmt::format("DELETE FROM `{}` WHERE `char_id` = {}", table, CharacterID())).Success() && pet_gone;
+	}
+
+	// the sickness that was asked for must have taken effect; sickness switched off by its rule is not a failure
+	bool sick = true;
 	if (RuleB(Character, UseResurrectionSickness)) {
-		SpellOnTarget(
+		sick = SpellOnTarget(
 			use_old_resurrection ? RuleI(Character, OldResurrectionSicknessSpellID) : RuleI(Character, ResurrectionSicknessSpellID),
 			this
 		);
 	}
 
-	if (Save(2)) {
-		BotOriginState::ClearRecovery(database, CharacterID());
-	}
+	return pet_gone && sick && Save(2) && BotOriginState::ClearRecovery(database, CharacterID(), m_origin_session, false);
 }
 
 bool Client::Save(uint8 iCommitNow) {

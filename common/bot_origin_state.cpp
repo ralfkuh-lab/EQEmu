@@ -32,6 +32,22 @@ bool EnsureRow(Database& db, uint32_t character_id)
 	return Run(db, fmt::format("INSERT IGNORE INTO `bot_origin_state` (`character_id`) VALUES ({})", character_id));
 }
 
+// A refused acquire: was it the death lockout? A failed read is Unavailable, never "no lockout".
+BotOriginState::Status RefusalReason(Database& db, uint32_t character_id, bool death_rule)
+{
+	if (!death_rule) {
+		return BotOriginState::Status::Refused;
+	}
+
+	uint32_t remaining = 0;
+	const auto status = BotOriginState::DeadRemaining(db, character_id, remaining);
+	if (status != BotOriginState::Status::Ok) {
+		return status;
+	}
+
+	return remaining ? BotOriginState::Status::Dead : BotOriginState::Status::Refused;
+}
+
 }
 
 bool BotOriginState::Enabled()
@@ -79,7 +95,7 @@ uint32_t BotOriginState::Controller(Database& db, uint32_t character_id)
 	return std::stoul(results.begin()[0]);
 }
 
-BotOriginState::Status BotOriginState::AcquireClient(Database& db, uint32_t character_id, bool zoning, uint64_t& session)
+BotOriginState::Status BotOriginState::AcquireClient(Database& db, uint32_t character_id, bool zoning, uint64_t& session, bool death_rule)
 {
 	session = 0;
 	uint32_t affected = 0;
@@ -109,15 +125,15 @@ BotOriginState::Status BotOriginState::AcquireClient(Database& db, uint32_t char
 	session = NewSession();
 	if (!Run(db, fmt::format(
 		"UPDATE `bot_origin_state` SET `mode` = 'client', `controller_id` = {0}, `session_id` = {1}, `holder_id` = 0, `handoff_ready` = 1 "
-		"WHERE `character_id` = {0} AND `mode` IN ('idle', 'client')",
-		character_id, session
+		"WHERE `character_id` = {0} AND `mode` IN ('idle', 'client'){2}",
+		character_id, session, death_rule ? " AND `dead_until` <= UNIX_TIMESTAMP()" : ""
 	), &affected)) {
 		return Status::Unavailable;
 	}
 
 	if (affected != 1) {
 		session = 0;
-		return Status::Refused;
+		return RefusalReason(db, character_id, death_rule);
 	}
 
 	return Status::Ok;
@@ -158,7 +174,7 @@ bool BotOriginState::ReleaseClient(Database& db, uint32_t character_id, uint64_t
 	), &affected) && affected == 1;
 }
 
-BotOriginState::Status BotOriginState::AcquireBot(Database& db, uint32_t origin_id, uint32_t controller_id, uint64_t& session)
+BotOriginState::Status BotOriginState::AcquireBot(Database& db, uint32_t origin_id, uint32_t controller_id, uint64_t& session, bool death_rule)
 {
 	session = 0;
 	uint32_t affected = 0;
@@ -170,8 +186,8 @@ BotOriginState::Status BotOriginState::AcquireBot(Database& db, uint32_t origin_
 	const uint64_t fresh = NewSession();
 	if (!Run(db, fmt::format(
 		"UPDATE `bot_origin_state` SET `mode` = 'bot', `controller_id` = {}, `session_id` = {}, `holder_id` = {}, `handoff_ready` = 0 "
-		"WHERE `character_id` = {} AND `mode` = 'idle'",
-		controller_id, fresh, HolderId(), origin_id
+		"WHERE `character_id` = {} AND `mode` = 'idle'{}",
+		controller_id, fresh, HolderId(), origin_id, death_rule ? " AND `dead_until` <= UNIX_TIMESTAMP()" : ""
 	), &affected)) {
 		return Status::Unavailable;
 	}
@@ -191,7 +207,7 @@ BotOriginState::Status BotOriginState::AcquireBot(Database& db, uint32_t origin_
 	}
 
 	if (affected != 1) {
-		return Status::Refused;
+		return RefusalReason(db, origin_id, death_rule);
 	}
 
 	session = fresh;
@@ -225,39 +241,65 @@ void BotOriginState::CancelHandoffs(Database& db, uint32_t controller_id)
 	));
 }
 
-bool BotOriginState::BookDeath(Database& db, uint32_t origin_id, uint32_t lockout_seconds)
+bool BotOriginState::BookDeath(Database& db, uint32_t origin_id, uint64_t session, uint32_t lockout_seconds)
 {
-	return EnsureRow(db, origin_id) && Run(db, fmt::format(
-		"UPDATE `bot_origin_state` SET `dead_until` = UNIX_TIMESTAMP() + {}, `recovery_pending` = 1 WHERE `character_id` = {}",
-		lockout_seconds, origin_id
-	));
+	if (!session) {
+		return false;
+	}
+
+	uint32_t affected = 0;
+
+	return Run(db, fmt::format(
+		"UPDATE `bot_origin_state` SET `dead_until` = UNIX_TIMESTAMP() + {}, `recovery_pending` = 1 "
+		"WHERE `character_id` = {} AND `mode` = 'bot' AND `session_id` = {} AND `holder_id` = {}",
+		lockout_seconds, origin_id, session, HolderId()
+	), &affected) && affected == 1;
 }
 
-uint32_t BotOriginState::DeadRemaining(Database& db, uint32_t origin_id)
+BotOriginState::Status BotOriginState::DeadRemaining(Database& db, uint32_t origin_id, uint32_t& remaining)
 {
+	remaining = 0;
 	auto results = db.QueryDatabase(fmt::format(
 		"SELECT IF(`dead_until` > UNIX_TIMESTAMP(), `dead_until` - UNIX_TIMESTAMP(), 0) FROM `bot_origin_state` WHERE `character_id` = {}",
 		origin_id
 	));
-	if (!results.Success() || !results.RowCount()) {
-		return 0;
+	if (!results.Success()) {
+		return Status::Unavailable;
 	}
 
-	return std::stoul(results.begin()[0]);
+	if (results.RowCount()) {
+		remaining = std::stoul(results.begin()[0]);
+	}
+
+	return Status::Ok;
 }
 
-bool BotOriginState::RecoveryPending(Database& db, uint32_t origin_id)
+BotOriginState::Status BotOriginState::RecoveryPending(Database& db, uint32_t origin_id, bool& pending)
 {
+	pending = false;
 	auto results = db.QueryDatabase(fmt::format(
 		"SELECT `recovery_pending` FROM `bot_origin_state` WHERE `character_id` = {}", origin_id
 	));
+	if (!results.Success()) {
+		return Status::Unavailable;
+	}
 
-	return results.Success() && results.RowCount() && std::stoul(results.begin()[0]) != 0;
+	pending = results.RowCount() && std::stoul(results.begin()[0]) != 0;
+
+	return Status::Ok;
 }
 
-bool BotOriginState::ClearRecovery(Database& db, uint32_t origin_id)
+bool BotOriginState::ClearRecovery(Database& db, uint32_t origin_id, uint64_t session, bool as_bot)
 {
+	if (!session) {
+		return false;
+	}
+
+	uint32_t affected = 0;
+
 	return Run(db, fmt::format(
-		"UPDATE `bot_origin_state` SET `recovery_pending` = 0 WHERE `character_id` = {}", origin_id
-	));
+		"UPDATE `bot_origin_state` SET `recovery_pending` = 0 "
+		"WHERE `character_id` = {} AND `mode` = '{}' AND `session_id` = {} AND `holder_id` = {} AND `recovery_pending` = 1",
+		origin_id, as_bot ? "bot" : "client", session, HolderId()
+	), &affected) && affected == 1;
 }

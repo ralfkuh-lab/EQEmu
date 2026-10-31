@@ -152,7 +152,8 @@ Bot::Bot(
 	uint32 lastZoneId,
 	NPCType *npcTypeData,
 	uint32 originCharacterID,
-	uint32 controllerCharacterID
+	uint32 controllerCharacterID,
+	bool deathRuleGoverned
 )
 	: NPC(npcTypeData, nullptr, glm::vec4(), Ground, false), rest_timer(1), m_ping_timer(1)
 {
@@ -464,7 +465,15 @@ Bot::Bot(
 		current_hp = max_hp;
 
 	if (current_hp <= 0) {
-		ApplyDeathResources();
+		if (deathRuleGoverned) {
+			// nS-botorigin3: with the death rule the recovery state (recovery_pending, applied in Spawn) is the one authority;
+			// a stored HP 0 is only the snapshot of the death, and a character that already paid the penalty must not make
+			// the bot pay it again. The bot comes back with full HP/mana: no full-profile transfer between the modes.
+			current_hp = max_hp;
+			current_mana = max_mana;
+		} else {
+			ApplyDeathResources();
+		}
 	}
 
 	if (current_mana > max_mana) {
@@ -478,8 +487,9 @@ Bot::Bot(
 
 // The resurrection handling of a bot that comes back from 0 HP, shared by the load of a dead bot and by the linked
 // death rule (Bots:LinkedDeathRecovery, recovery_pending).
-void Bot::ApplyDeathResources()
+bool Bot::ApplyDeathResources()
 {
+	bool applied = true;
 	if (RuleB(Spells, BuffsFadeOnDeath)) {
 		BuffFadeNonPersistDeath();
 	}
@@ -498,12 +508,15 @@ void Bot::ApplyDeathResources()
 		);
 		SetHP(max_hp / 5);
 		SetMana(0);
-		SpellOnTarget(resurrection_sickness_spell_id, this); // Rezz effects
+		// nS-botorigin3: the sickness that was asked for must have taken effect (an invalid spell id or a refusal is not a recovery)
+		applied = SpellOnTarget(resurrection_sickness_spell_id, this); // Rezz effects
 	} else {
 		SetHP(GetMaxHP() / 20);
 		SetMana(GetMaxMana() / 20);
 		SetEndurance(GetMaxEndurance() / 20);
 	}
+
+	return applied;
 }
 
 Bot::~Bot() {
@@ -1370,7 +1383,7 @@ bool Bot::AcquireLinkedBot(Client* controller, uint32 origin_character_id, const
 		return false;
 	}
 
-	switch (BotOriginState::AcquireBot(database, origin_character_id, controller->CharacterID(), session)) {
+	switch (BotOriginState::AcquireBot(database, origin_character_id, controller->CharacterID(), session, RuleB(Bots, LinkedDeathRecovery))) {
 		case BotOriginState::Status::Ok:
 			return true;
 		case BotOriginState::Status::Refused: {
@@ -1383,6 +1396,12 @@ bool Bot::AcquireLinkedBot(Client* controller, uint32 origin_character_id, const
 					mode == "client" ? "its character is online" : "it is already out (or its zoning handoff is not finished)"
 				).c_str()
 			);
+			return false;
+		}
+		case BotOriginState::Status::Dead: {
+			uint32 remaining = 0;
+			BotOriginState::DeadRemaining(database, origin_character_id, remaining);
+			controller->Message(Chat::Red, fmt::format("{} is recovering from its death for another {} seconds.", bot_name, remaining).c_str());
 			return false;
 		}
 		default:
@@ -3950,15 +3969,6 @@ void Bot::Depop() {
 // after the bot's final save succeeded; a failed save or release leaves the row locked and is logged, never ignored.
 void Bot::ReleaseOriginReservation(bool final_save_ok)
 {
-	// nS-botorigin3: a death is booked (lockout + recovery_pending) BEFORE the character is given back, so there is no
-	// moment where the origin is free and not yet marked; also without a reservation (sharing off)
-	if (m_origin_release == OriginRelease::Death && IsLinkedBot()) {
-		m_origin_release = OriginRelease::Free;
-		if (!BotOriginState::BookDeath(database, m_origin_character_id, RuleI(Bots, LinkedDeathLockoutSeconds))) {
-			LogError("Linked bot [{}]: its death could not be booked for origin [{}] (bot_origin_state)", GetCleanName(), m_origin_character_id);
-		}
-	}
-
 	if (!m_origin_session) {
 		return;
 	}
@@ -3978,7 +3988,11 @@ void Bot::ReleaseOriginReservation(bool final_save_ok)
 		return;
 	}
 
-	if (!final_save_ok) {
+	// nS-botorigin3: the death was booked (verified) in Bot::Death before the final save. Not booked: the row stays locked
+	// and visible instead of giving the character back healthy (recovery SQL cannot rebuild a death that was never booked).
+	if (m_origin_release == OriginRelease::Hold) {
+		LogError("Linked bot [{}]: its death could not be booked for origin [{}], bot_origin_state stays locked (session {})", GetCleanName(), m_origin_character_id, m_origin_session);
+	} else if (!final_save_ok) {
 		LogError("Linked bot [{}]: final save failed, bot_origin_state of character [{}] stays locked (session {})", GetCleanName(), m_origin_character_id, m_origin_session);
 	} else if (!BotOriginState::ReleaseBot(database, m_origin_character_id, m_origin_session, m_origin_release == OriginRelease::Handoff)) {
 		LogError("Linked bot [{}]: bot_origin_state release of character [{}] failed (session {})", GetCleanName(), m_origin_character_id, m_origin_session);
@@ -4019,16 +4033,22 @@ bool Bot::Spawn(Client* botCharacterOwner) {
 
 		// nS-botorigin3: the origin died as a bot before: resurrection resources and sickness first, then save, and only a
 		// successful save consumes recovery_pending (a crash in between means sickness again, never a healthy return)
+		// Every step is confirmed: the sickness took effect, the save worked and the pending flag was cleared by this very
+		// reservation. Otherwise the bot does not go out (the caller deletes it, the reservation returns to idle) and the
+		// flag stays, so the next instance pays again rather than coming back healthy.
+		bool recovered = true;
 		if (m_origin_recovery) {
-			ApplyDeathResources();
+			recovered = ApplyDeathResources();
 			cur_end = max_end;
 		}
 
 		const bool saved = Save();
-		if (saved && m_origin_recovery) {
-			BotOriginState::ClearRecovery(database, m_origin_character_id);
-			m_origin_recovery = false;
+		if (m_origin_recovery && (!recovered || !saved || !BotOriginState::ClearRecovery(database, m_origin_character_id, m_origin_session, true))) {
+			LogError("Linked bot [{}]: the death recovery of origin [{}] is not confirmed (sickness {}, save {}), not spawned", GetCleanName(), m_origin_character_id, recovered, saved);
+			GetBotOwner()->CastToClient()->Message(Chat::Red, fmt::format("{} cannot be spawned: its death recovery could not be completed.", GetCleanName()).c_str());
+			return false;
 		}
+		m_origin_recovery = false;
 
 		if (saved) {
 			GetBotOwner()->CastToClient()->Message(
@@ -5393,7 +5413,18 @@ bool Bot::Death(Mob *killer_mob, int64 damage, uint16 spell_id, EQ::skills::Skil
 
 	// the death of a linked bot is its own end of the reservation (Zone() below also serves camping and zoning)
 	if (IsLinkedBot() && m_origin_session && RuleB(Bots, LinkedDeathRecovery)) {
-		SetOriginDeath();
+		const uint32 lockout = std::clamp<int>(RuleI(Bots, LinkedDeathLockoutSeconds), 0, 7 * 24 * 3600);   // a bad rule value must not fail the booking
+		const bool booked = BotOriginState::BookDeath(database, m_origin_character_id, m_origin_session, lockout);
+		SetOriginDeath(booked);
+		if (booked) {
+			// Model A: the pet died with the bot; a snapshot saved earlier must not come back at the recovery spawn
+			const bool pet_gone = database.botdb.DeletePetBuffs(GetBotID()) && database.botdb.DeletePetItems(GetBotID()) && database.botdb.DeletePetStats(GetBotID());
+			if (!pet_gone) {
+				LogError("Linked bot [{}]: its saved pet could not be removed at death", GetCleanName());
+			}
+		} else {
+			LogError("Linked bot [{}]: its death could not be booked for origin [{}] (bot_origin_state), the reservation stays locked", GetCleanName(), m_origin_character_id);
+		}
 	}
 
 	Zone();

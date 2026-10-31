@@ -271,7 +271,7 @@ public:
 
 	// Class Constructors
 	Bot(NPCType *npcTypeData, Client* botOwner);
-	Bot(uint32 botID, uint32 botOwnerCharacterID, uint32 botSpellsID, double totalPlayTime, uint32 lastZoneId, NPCType *npcTypeData, uint32 originCharacterID = 0, uint32 controllerCharacterID = 0);
+	Bot(uint32 botID, uint32 botOwnerCharacterID, uint32 botSpellsID, double totalPlayTime, uint32 lastZoneId, NPCType *npcTypeData, uint32 originCharacterID = 0, uint32 controllerCharacterID = 0, bool deathRuleGoverned = false);
 
 	//abstract virtual override function implementations requird by base abstract class
 	bool Death(Mob* killer_mob, int64 damage, uint16 spell_id, EQ::skills::SkillType attack_skill, KilledByTypes killed_by = KilledByTypes::Killed_NPC, bool is_buff_tic = false) override;
@@ -819,10 +819,10 @@ public:
 	bool HasOriginReservation() const { return m_origin_session != 0; }
 	// why the origin reservation ends: the caller states it before Zone()/Camp() (Free = camp, Handoff = the controller
 	// zones, Death = nS-botorigin3 death rule); Death wins over a handoff that was set earlier
-	void SetOriginHandoff() { if (m_origin_release != OriginRelease::Death) { m_origin_release = m_origin_session ? OriginRelease::Handoff : OriginRelease::Free; } }
-	void SetOriginDeath() { m_origin_release = OriginRelease::Death; }
+	void SetOriginHandoff() { if (m_origin_release != OriginRelease::Death && m_origin_release != OriginRelease::Hold) { m_origin_release = m_origin_session ? OriginRelease::Handoff : OriginRelease::Free; } }
+	void SetOriginDeath(bool booked) { m_origin_release = booked ? OriginRelease::Death : OriginRelease::Hold; }
 	void SetOriginRecovery(bool pending) { m_origin_recovery = pending; }
-	void ApplyDeathResources();
+	bool ApplyDeathResources();
 	// Give the character back (or leave it claimable for the next zone). Only with a successful final save; otherwise
 	// the row stays locked (recovery SQL, stack down) and the failure is logged.
 	void ReleaseOriginReservation(bool final_save_ok);
@@ -1187,7 +1187,7 @@ private:
 	uint32 _botControllerCharacterID = 0;
 	uint64 m_origin_session = 0;      // bot_origin_state session this bot holds, 0 = none
 	bool m_origin_spawned = false;
-	enum class OriginRelease { Free, Handoff, Death };
+	enum class OriginRelease { Free, Handoff, Death, Hold };   // Death: booked, release as idle; Hold: the booking failed, the row stays locked
 	OriginRelease m_origin_release = OriginRelease::Free;
 	bool m_origin_recovery = false;   // recovery_pending was set when this bot was loaded: resources are applied at Spawn
 	uint32 m_origin_character_id = 0;

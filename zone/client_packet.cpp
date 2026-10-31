@@ -884,6 +884,18 @@ void Client::CompleteConnect()
 	/* This needs to be set, this determines whether or not data was loaded properly before a save */
 	client_data_loaded = true;
 
+	// nS-botorigin3: the character's linked bot died before (Bots:LinkedDeathRecovery). Every RoF2 zone-in passes here once,
+	// whatever Spawned() already says; profile, buffs and pet are loaded and the character can be saved. Only a tracked client
+	// holds the row. Every step is confirmed, otherwise the client is not let in: pending stays and the next login pays again.
+	if (m_origin_session && RuleB(Bots, LinkedDeathRecovery)) {
+		bool pending = false;
+		if (BotOriginState::RecoveryPending(database, CharacterID(), pending) != BotOriginState::Status::Ok || (pending && !ApplyLinkedDeathRecovery())) {
+			LogError("Character [{}]: the death recovery of its linked bot is not confirmed, the client is disconnected and the recovery stays pending", GetCleanName());
+			Kick("Death recovery could not be completed, please log in again.");
+			return;
+		}
+	}
+
 	CalcItemScale();
 	DoItemEnterZone();
 
@@ -1072,15 +1084,9 @@ void Client::Handle_Connect_OP_ClientError(const EQApplicationPacket *app)
 void Client::Handle_Connect_OP_ClientReady(const EQApplicationPacket *app)
 {
 	conn_state = ClientReadyReceived;
-	const bool first_ready = !Spawned();
-	if (first_ready)
+	if (!Spawned())
 		SendZoneInPackets();
 	CompleteConnect();
-
-	// nS-botorigin3: the character's linked bot died before (Bots:LinkedDeathRecovery); only a tracked client holds the row
-	if (first_ready && m_origin_session && RuleB(Bots, LinkedDeathRecovery) && BotOriginState::RecoveryPending(database, CharacterID())) {
-		ApplyLinkedDeathRecovery();
-	}
 
 	SendHPUpdate();
 }
