@@ -4225,12 +4225,36 @@ bool Bot::Spawn(Client* botCharacterOwner) {
 		}
 
 		const bool saved = Save();
-			if (m_origin_marker) {
+		if (m_origin_marker) {
 			// marker consume + corpse row delete in ONE transaction on a private connection: a failure leaves the dead, rezzable
 			// state exactly as it was (the local corpse entity is only depopped below, after this succeeded)
 			auto* tx = BotOriginState::TxConnection();
-			way_back = way_back && saved && tx &&
-				BotOriginState::ConsumeDeathWithCorpse(*tx, m_origin_character_id, m_origin_session, m_origin_marker);
+			if (way_back && saved && tx) {
+				switch (BotOriginState::ConsumeDeathWithCorpse(*tx, m_origin_character_id, m_origin_session, m_origin_marker)) {
+					case BotOriginState::TxResult::Done:
+						break;
+					case BotOriginState::TxResult::RolledBack:
+						way_back = false;
+						break;
+					case BotOriginState::TxResult::Unknown:
+						// the COMMIT got no answer: read what was persisted (main connection). Unreadable = unclear: the reservation
+						// is HELD (no release to idle) and the state is reported, nothing is claimed about the corpse
+						switch (BotOriginState::ResolveConsume(database, m_origin_character_id, m_origin_session, m_origin_marker)) {
+							case BotOriginState::Outcome::Committed:
+								break;
+							case BotOriginState::Outcome::NotCommitted:
+								way_back = false;
+								break;
+							default:
+								way_back = false;
+								m_origin_release = OriginRelease::Hold;
+								LogError("Linked bot [{}]: the return from death of origin [{}] got no commit answer and the outcome is unclear, the reservation stays locked (session {})", GetCleanName(), m_origin_character_id, m_origin_session);
+								GetBotOwner()->CastToClient()->Message(Chat::Red, fmt::format("{}: the return from death is in an unclear state, the character stays locked until it is checked.", GetCleanName()).c_str());
+						}
+				}
+			} else {
+				way_back = false;
+			}
 		}
 
 		if (m_origin_marker && !way_back) {

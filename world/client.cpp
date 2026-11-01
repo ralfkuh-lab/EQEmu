@@ -1009,12 +1009,22 @@ bool Client::HandleEnterWorldPacket(const EQApplicationPacket *app) {
 				return true;
 			}
 
-			const uint32 bind_zone = origin_go_home ? database.MoveCharacterToBind(charid, 4) : 0;
-			if (origin_go_tutorial) {
-				database.MoveCharacterToZone(charid, RuleI(World, TutorialZoneID));
+			// the authorised ReturnHome / Tutorial moves are applied again, then the position that was ACTUALLY written (zone and
+			// instance of the chosen bind slot, or the tutorial zone) is read back: no instance of one position is ever attached to the
+			// zone of another
+			BotOriginState::Spot written = confirmed;
+			if (origin_go_home || origin_go_tutorial) {
+				const bool moved = origin_go_home ?
+					database.MoveCharacterToBind(charid, 4) != 0 :
+					database.MoveCharacterToZone(charid, RuleI(World, TutorialZoneID));
+				if (!moved || BotOriginState::ReadPosition(database, charid, written) != BotOriginState::Status::Ok) {
+					LogError("Character [{}] is refused: the ReturnHome / Tutorial move could not be applied or read back", char_name);
+					eqs->Close();
+					return true;
+				}
 			}
 
-			const auto target = BotOriginState::LoginTargetFromPosition(confirmed, origin_go_home, bind_zone, origin_go_tutorial, RuleI(World, TutorialZoneID));
+			const auto target = BotOriginState::LoginTargetFromPosition(written);
 			if (target.zone_id != zone_id || target.instance_id != instance_id) {
 				LogInfo("Character [{}]: destination re-derived from the confirmed position ({}/{} -> {}/{})", char_name, zone_id, instance_id, target.zone_id, target.instance_id);
 			}

@@ -15,7 +15,88 @@
 
 namespace {
 
-bool Tx(Database& db, const std::string& q, uint32_t* affected = nullptr);
+// One transaction on the private connection. Every statement first checks that the connection is still Connected; after a
+// transport error nothing more is sent on it (a ROLLBACK would make DBcore reopen a dead connection). The server rolls back what
+// a vanished connection left open.
+class Txn {
+public:
+	explicit Txn(Database& d) : db(d) {}
+
+	bool Exec(const std::string& q, uint32_t* affected = nullptr)
+	{
+		if (lost || db.GetStatus() != DBcore::Connected) {
+			lost = true;
+			return false;
+		}
+
+		auto r = db.QueryDatabase(q, false);   // retry off: never continued on a new connection
+		if (!r.Success()) {
+			LogError("bot_origin_state tx: [{}] failed (error {}: {})", q, r.ErrorNumber(), r.ErrorMessage());
+			if (r.ErrorNumber() == 2006 || r.ErrorNumber() == 2013 || db.GetStatus() != DBcore::Connected) {
+				lost = true;
+			}
+
+			return false;
+		}
+
+		if (affected) {
+			*affected = r.RowsAffected();
+		}
+
+		return true;
+	}
+
+	bool Begin()
+	{
+		if (!Exec("START TRANSACTION")) {
+			return false;
+		}
+
+		began = true;
+		if (BotOriginState::g_tx_after_start) {
+			BotOriginState::g_tx_after_start();
+		}
+
+		return true;
+	}
+
+	// true = committed and acknowledged
+	bool Commit()
+	{
+		if (BotOriginState::g_tx_commit_ack_lost) {
+			Exec("COMMIT");   // really applied ...
+			lost = true;      // ... but the answer is reported as lost
+			unknown = true;
+
+			return false;
+		}
+
+		if (Exec("COMMIT")) {
+			return true;
+		}
+
+		unknown = lost;   // a transport failure AT the commit: applied or not, nobody knows
+
+		return false;
+	}
+
+	// safe rollback only on a connected session; a lost one is dropped
+	void Abort()
+	{
+		if (began && !lost) {
+			Exec("ROLLBACK");
+		}
+
+		if (lost) {
+			BotOriginState::ForgetTxConnection();
+		}
+	}
+
+	Database& db;
+	bool lost = false;
+	bool began = false;
+	bool unknown = false;
+};
 
 // 1146 = table missing (migration not applied yet): quiet, the callers have a rule for it
 bool Run(Database& db, const std::string& query, uint32_t* affected = nullptr)
@@ -140,34 +221,59 @@ BotOriginState::Status BotOriginState::AcquireClient(Database& db, uint32_t char
 
 	session = NewSession();
 
-	// "bot dead": the corpse row and the marker go in ONE transaction (state row locked first); any failure rolls back, the dead
-	// (rezzable) state stays exactly as it was and the login is refused
+	// "bot dead": the corpse row and the marker go in ONE transaction (state row locked first); a failure before the COMMIT rolls
+	// back, the dead (rezzable) state stays exactly as it was and the login is refused. A COMMIT without an answer is looked up
+	// on the main connection: applied -> the login goes on, not applied -> refused, unreadable -> refused and reported.
 	if (death_rule && dead.corpse_id) {
 		auto* tx = TxConnection();
-		uint32_t n = 0;
-		bool ok = tx && Tx(*tx, "START TRANSACTION");
-		if (ok) {
-			auto locked = tx->QueryDatabase(fmt::format("SELECT `mode`, `death_corpse_id` FROM `bot_origin_state` WHERE `character_id` = {} FOR UPDATE", character_id), false);
-			ok = locked.Success() && locked.RowCount();
-			const bool free_row = ok && (std::string(locked.begin()[0]) == "idle" || std::string(locked.begin()[0]) == "client") && std::stoul(locked.begin()[1]) == dead.corpse_id;
-			ok = ok && Tx(*tx, fmt::format("DELETE FROM `character_corpses` WHERE `id` = {}", dead.corpse_id)) &&
-				Tx(*tx, fmt::format(
-					"UPDATE `bot_origin_state` SET `mode` = 'client', `controller_id` = {0}, `session_id` = {1}, `holder_id` = 0, `handoff_ready` = 1, "
-					"`death_corpse_id` = 0, `death_controller_id` = 0 WHERE `character_id` = {0} AND `mode` IN ('idle', 'client') AND `death_corpse_id` = {2}",
-					character_id, session, dead.corpse_id), &n) && free_row && n == 1 && Tx(*tx, "COMMIT");
-		}
-
-		if (!ok) {
-			if (tx) {
-				Tx(*tx, "ROLLBACK");
-			}
+		if (!tx) {
 			session = 0;
 			return Status::Unavailable;
 		}
 
-		dead_corpse = dead.corpse_id;
+		Txn t(*tx);
+		uint32_t n = 0;
+		bool ok = t.Begin();
+		if (ok) {
+			auto locked = tx->QueryDatabase(fmt::format("SELECT `mode`, `death_corpse_id` FROM `bot_origin_state` WHERE `character_id` = {} FOR UPDATE", character_id), false);
+			if (!locked.Success()) {
+				t.lost = t.lost || locked.ErrorNumber() == 2006 || locked.ErrorNumber() == 2013 || tx->GetStatus() != DBcore::Connected;
+				ok = false;
+			} else {
+				ok = locked.RowCount() &&
+					(std::string(locked.begin()[0]) == "idle" || std::string(locked.begin()[0]) == "client") &&
+					std::stoul(locked.begin()[1]) == dead.corpse_id;
+			}
+		}
 
-		return Status::Ok;
+		ok = ok &&
+			t.Exec(fmt::format("DELETE FROM `character_corpses` WHERE `id` = {}", dead.corpse_id)) &&
+			t.Exec(fmt::format(
+				"UPDATE `bot_origin_state` SET `mode` = 'client', `controller_id` = {0}, `session_id` = {1}, `holder_id` = 0, `handoff_ready` = 1, "
+				"`death_corpse_id` = 0, `death_controller_id` = 0 WHERE `character_id` = {0} AND `mode` IN ('idle', 'client') AND `death_corpse_id` = {2}",
+				character_id, session, dead.corpse_id), &n) && n == 1 &&
+			t.Commit();
+
+		if (ok) {
+			dead_corpse = dead.corpse_id;
+			return Status::Ok;
+		}
+
+		t.Abort();
+		if (t.unknown) {
+			const auto outcome = ResolveClientAcquire(db, character_id, session, dead.corpse_id);
+			if (outcome == Outcome::Committed) {
+				dead_corpse = dead.corpse_id;
+				return Status::Ok;
+			}
+
+			if (outcome == Outcome::Unclear) {
+				LogError("bot_origin_state: the death login commit of character [{}] got no answer and its outcome could not be read (session {}, corpse {}): state unclear, login refused", character_id, session, dead.corpse_id);
+			}
+		}
+
+		session = 0;
+		return Status::Unavailable;
 	}
 
 	if (!Run(db, fmt::format(
@@ -538,26 +644,22 @@ const std::set<std::string>& BotOriginState::TeleportZones(Database& db)
 
 namespace {
 Database* g_forced_tx = nullptr;
+bool g_tx_dropped = false;
 
-bool Tx(Database& db, const std::string& q, uint32_t* affected)
-{
-	auto r = db.QueryDatabase(q, false);   // retry off: a transaction is never silently continued on a new connection
-	if (!r.Success()) {
-		LogError("bot_origin_state tx: [{}] failed (error {}: {})", q, r.ErrorNumber(), r.ErrorMessage());
-		return false;
-	}
-
-	if (affected) {
-		*affected = r.RowsAffected();
-	}
-
-	return true;
 }
-}
+
+bool BotOriginState::g_tx_commit_ack_lost = false;
+std::function<void()> BotOriginState::g_tx_after_start;
 
 void BotOriginState::UseTxConnection(Database* db)
 {
 	g_forced_tx = db;
+	g_tx_dropped = false;
+}
+
+void BotOriginState::ForgetTxConnection()
+{
+	g_tx_dropped = true;
 }
 
 Database* BotOriginState::TxConnection()
@@ -567,6 +669,11 @@ Database* BotOriginState::TxConnection()
 	}
 
 	static std::unique_ptr<Database> db;
+	if (g_tx_dropped) {
+		db.reset();   // the lost object is destroyed only now, between two attempts
+		g_tx_dropped = false;
+	}
+
 	if (db && db->GetStatus() == DBcore::Connected) {
 		return db.get();
 	}
@@ -581,29 +688,72 @@ Database* BotOriginState::TxConnection()
 	return db.get();
 }
 
-bool BotOriginState::ConsumeDeathWithCorpse(Database& tx, uint32_t origin_id, uint64_t session, uint32_t corpse_id)
+BotOriginState::TxResult BotOriginState::ConsumeDeathWithCorpse(Database& tx, uint32_t origin_id, uint64_t session, uint32_t corpse_id)
 {
 	if (!session || !corpse_id) {
-		return false;
+		return TxResult::RolledBack;
 	}
 
+	Txn t(tx);
 	uint32_t affected = 0;
-	if (!Tx(tx, "START TRANSACTION")) {
-		return false;
-	}
-
-	// state row first (the UPDATE takes its lock), then the corpse
-	if (!Tx(tx, fmt::format(
+	if (t.Begin() &&
+		// state row first (the UPDATE takes its lock), then the corpse
+		t.Exec(fmt::format(
 			"UPDATE `bot_origin_state` SET `death_corpse_id` = 0, `death_controller_id` = 0 "
 			"WHERE `character_id` = {} AND `mode` = 'bot' AND `session_id` = {} AND `holder_id` = {} AND `death_corpse_id` = {}",
-			origin_id, session, HolderId(), corpse_id), &affected) || affected != 1 ||
-		!Tx(tx, fmt::format("DELETE FROM `character_corpses` WHERE `id` = {}", corpse_id)) ||
-		!Tx(tx, "COMMIT")) {
-		Tx(tx, "ROLLBACK");
-		return false;
+			origin_id, session, HolderId(), corpse_id), &affected) && affected == 1 &&
+		t.Exec(fmt::format("DELETE FROM `character_corpses` WHERE `id` = {}", corpse_id)) &&
+		t.Commit()) {
+		return TxResult::Done;
 	}
 
-	return true;
+	t.Abort();
+
+	return t.unknown ? TxResult::Unknown : TxResult::RolledBack;
+}
+
+BotOriginState::Outcome BotOriginState::ResolveConsume(Database& db, uint32_t origin_id, uint64_t session, uint32_t corpse_id)
+{
+	auto st = db.QueryDatabase(fmt::format(
+		"SELECT `death_corpse_id` FROM `bot_origin_state` WHERE `character_id` = {} AND `mode` = 'bot' AND `session_id` = {}", origin_id, session));
+	auto co = db.QueryDatabase(fmt::format("SELECT COUNT(*) FROM `character_corpses` WHERE `id` = {}", corpse_id));
+	if (!st.Success() || !co.Success() || !st.RowCount() || !co.RowCount()) {
+		return Outcome::Unclear;
+	}
+
+	const auto marker = std::stoul(st.begin()[0]);
+	const bool corpse_exists = std::stoul(co.begin()[0]) != 0;
+	if (marker == 0 && !corpse_exists) {
+		return Outcome::Committed;
+	}
+
+	if (marker == corpse_id && corpse_exists) {
+		return Outcome::NotCommitted;
+	}
+
+	return Outcome::Unclear;
+}
+
+BotOriginState::Outcome BotOriginState::ResolveClientAcquire(Database& db, uint32_t origin_id, uint64_t session, uint32_t corpse_id)
+{
+	auto st = db.QueryDatabase(fmt::format("SELECT `mode`, `session_id`, `death_corpse_id` FROM `bot_origin_state` WHERE `character_id` = {}", origin_id));
+	auto co = db.QueryDatabase(fmt::format("SELECT COUNT(*) FROM `character_corpses` WHERE `id` = {}", corpse_id));
+	if (!st.Success() || !co.Success() || !st.RowCount() || !co.RowCount()) {
+		return Outcome::Unclear;
+	}
+
+	auto row = st.begin();
+	const std::string mode = row[0];
+	const bool corpse_exists = std::stoul(co.begin()[0]) != 0;
+	if (mode == "client" && std::stoull(row[1]) == session && std::stoul(row[2]) == 0 && !corpse_exists) {
+		return Outcome::Committed;
+	}
+
+	if (mode == "idle" && std::stoul(row[2]) == corpse_id && corpse_exists) {
+		return Outcome::NotCommitted;
+	}
+
+	return Outcome::Unclear;
 }
 
 int BotOriginState::g_position_read_faults = 0;
@@ -643,14 +793,7 @@ BotOriginState::Status BotOriginState::ReadPosition(Database& db, uint32_t chara
 	return Status::Unavailable;
 }
 
-BotOriginState::LoginTarget BotOriginState::LoginTargetFromPosition(const Spot& confirmed, bool go_home, uint32_t bind_zone, bool go_tutorial, uint32_t tutorial_zone)
+BotOriginState::LoginTarget BotOriginState::LoginTargetFromPosition(const Spot& position)
 {
-	LoginTarget t{confirmed.zone_id, confirmed.instance_id};
-	if (go_home) {
-		t.zone_id = bind_zone;
-	} else if (go_tutorial) {
-		t.zone_id = tutorial_zone;
-	}
-
-	return t;
+	return LoginTarget{position.zone_id, position.instance_id};
 }

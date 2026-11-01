@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <set>
 #include <string>
 
@@ -53,6 +54,12 @@ enum class DeathAllow { None, Corpse, Spot };
 // could interleave other statements into a transaction). Replaced, never reopened in place. UseTxConnection: tests.
 Database* TxConnection();
 void UseTxConnection(Database* db);
+// The private connection was lost (or a statement hit a transport error): it is dropped WITHOUT any further statement on it (no
+// ROLLBACK: the server rolls an open transaction back when the connection ends) and the next TxConnection() is a fresh object.
+void ForgetTxConnection();
+// tests: run the real COMMIT but report its acknowledgement as lost / run a callback right after START TRANSACTION
+extern bool g_tx_commit_ack_lost;
+extern std::function<void()> g_tx_after_start;
 
 // A place in the world for character_data (zone_id, zone_instance, x, y, z, heading).
 struct Spot {
@@ -109,9 +116,15 @@ void CancelHandoffs(Database& db, uint32_t controller_id);
 // The bot that holds the row has spawned after one of the ways back: the marker goes (only this session/holder, only exactly
 // this corpse). false = not confirmed, the bot must not go out.
 bool ConsumeDeath(Database& db, uint32_t origin_id, uint64_t session, uint32_t corpse_id);
-// The bot returns: ONE transaction (state row first) consumes the marker AND deletes the corpse row. Any failure rolls back, the
-// dead (and rezzable) state is then exactly as before. `tx` is a private connection (TxConnection()).
-bool ConsumeDeathWithCorpse(Database& tx, uint32_t origin_id, uint64_t session, uint32_t corpse_id);
+// The bot returns: ONE transaction (state row first) consumes the marker AND deletes the corpse row. Done = committed and
+// acknowledged. RolledBack = nothing changed (a failure before COMMIT, or a lost connection before COMMIT). Unknown = the COMMIT
+// itself got no answer: it may or may not have been applied -> ResolveConsume on ANOTHER connection decides.
+enum class TxResult { Done, RolledBack, Unknown };
+enum class Outcome { Committed, NotCommitted, Unclear };
+TxResult ConsumeDeathWithCorpse(Database& tx, uint32_t origin_id, uint64_t session, uint32_t corpse_id);
+Outcome ResolveConsume(Database& db, uint32_t origin_id, uint64_t session, uint32_t corpse_id);
+// the same for the death variant of AcquireClient (internal; exposed for the tests)
+Outcome ResolveClientAcquire(Database& db, uint32_t origin_id, uint64_t session, uint32_t corpse_id);
 // The marker of a character (Unavailable on a database error: never "not dead").
 Status ReadDeath(Database& db, uint32_t origin_id, Death& dead);
 
@@ -119,10 +132,10 @@ Status ReadDeath(Database& db, uint32_t origin_id, Death& dead);
 // then). Ok / Refused (no row) / Unavailable (database error); two attempts. Test hook: g_position_read_faults.
 Status ReadPosition(Database& db, uint32_t character_id, Spot& spot);
 extern int g_position_read_faults;   // tests: the next N reads fail
-// The login destination from the CONFIRMED position: ReturnHome / Tutorial decisions that were authorised earlier always apply
-// again, whatever the position says (the bind zone is passed in, the instance stays the profile's).
+// The login destination: zone AND instance of ONE position (the confirmed one, or, after a ReturnHome / Tutorial move, the position
+// that move actually wrote -- read back by the caller). Never a mix.
 struct LoginTarget { uint32_t zone_id = 0; uint32_t instance_id = 0; };
-LoginTarget LoginTargetFromPosition(const Spot& confirmed, bool go_home, uint32_t bind_zone, bool go_tutorial, uint32_t tutorial_zone);
+LoginTarget LoginTargetFromPosition(const Spot& position);
 
 // The origin's bind point (character_bind slot 0). valid = false when it has none.
 Status BindSpot(Database& db, uint32_t character_id, Spot& spot);
