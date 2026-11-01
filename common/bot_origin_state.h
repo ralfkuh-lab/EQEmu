@@ -61,7 +61,8 @@ struct Spot {
 // the row: new session, the old session's later claim/release are no-ops); bot -> Refused. A zoning entry keeps the
 // session of the running client. The session travels to the zone inside the authenticated ServerOP_ZoneIncClient.
 // death_rule (Bots:LinkedDeathRecovery): a "bot dead" marker is cleared in the same UPDATE and its corpse id returned in
-// `dead_corpse` (0 = none); the caller removes that corpse.
+// `dead_corpse` (0 = none); the corpse ROW is deleted before the UPDATE (guarded by the marker), the caller only depops the
+// loaded copies.
 Status AcquireClient(Database& db, uint32_t character_id, bool zoning, uint64_t& session, bool death_rule, uint32_t& dead_corpse);
 // Zone connecting a client with the session world handed it: exactly one claim of THAT session, only while the
 // previous zone has finished (handoff_ready = 1). Refused: wrong session / handoff not finished (the caller may retry
@@ -111,9 +112,26 @@ Status BindSpot(Database& db, uint32_t character_id, Spot& spot);
 // An empty player corpse of the origin ("<Name>'s corpse", appearance from character_data) at `spot`; its id.
 Status CreateDeathCorpse(Database& db, uint32_t origin_id, const Spot& spot, uint32_t& corpse_id);
 bool DeleteDeathCorpse(Database& db, uint32_t corpse_id);
-// May a bot of this origin be spawned (again) in this zone after its death? Where a respawned player stands: the origin's bind
-// zone (character_bind slot 0, the zone id; the instance is not compared) or a zone with a Soulbinder. A failed read is false.
+
+// What a resurrection gives, decided exactly like Client::OPRezzAnswer (the player path) from the spell and the Character:
+// UseResurrectionSickness rule. -1 = left as it is. fade: buffs fade if Spells:BuffsFadeOnDeath. sickness: cast the rez sickness.
+//   rez-effects spell (description 82 with the sickness rule on, or 39067): 20 % HP, no mana, fade, sickness
+//   Divine Resurrection: fade, everything restored
+//   any other rez spell: sickness rule on: fade, sickness only if the target had it; off: 5 % HP/mana/endurance
+struct RezOutcome {
+	int hp_pct = -1, mana_pct = -1, end_pct = -1;
+	bool fade = false;
+	bool sickness = false;
+};
+RezOutcome DecideRezEffects(bool use_sickness_rule, int effect_description, bool divine_rez, bool had_sickness);
+// May a bot of this origin be spawned (again, without a rez) in this zone after its death? THE one decision for the allowed zones:
+// the origin's bind zone (character_bind slot 0, the zone id; the instance is not compared), a zone with a Soulbinder, or the
+// destination of a druid ring / wizard port (below). A failed read is false.
 bool SpawnSpotAllowed(Database& db, uint32_t origin_id, uint32_t zone_id, const std::string& zone_short_name);
+// Short names (lower case) of the zones that are the fixed destination of a Teleport (SE 83) / Translocate (SE 104) spell a Druid
+// or a Wizard can use (spells_new.teleport_zone is a real zone: Gate, Evacuate ('same'/'bind'/none) do not count; pet and swarm
+// rows that reuse the column are excluded by the effect and the zone join). Read once per process.
+const std::set<std::string>& TeleportZones(Database& db);
 // Short names (lower case) of the zones with an NPC named Soulbinder* in the spawn data, read once per process.
 const std::set<std::string>& SoulbinderZones(Database& db);
 

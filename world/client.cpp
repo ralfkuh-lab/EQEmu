@@ -842,6 +842,8 @@ bool Client::HandleEnterWorldPacket(const EQApplicationPacket *app) {
 	charid      = e.id;
 	zone_id     = e.zone_id;
 	instance_id = e.zone_instance;
+	bool origin_go_home = false;       // nS-botorigin3b: applied again if the position changes before the acquire (see below)
+	bool origin_go_tutorial = false;
 
 	// This can probably be moved outside and have another method return requested info (don't forget to remove the #include "../common/shareddb.h" above)
 	// (This is a literal translation of the original process..I don't see why it can't be changed to a single-target query over account iteration)
@@ -878,6 +880,7 @@ bool Client::HandleEnterWorldPacket(const EQApplicationPacket *app) {
 			}
 
 			if (home_enabled) {
+				origin_go_home = true;
 				zone_id = database.MoveCharacterToBind(charid, 4);
 			} else {
 				LogInfo("[{}] is trying to go home before they're able.", char_name);
@@ -904,6 +907,7 @@ bool Client::HandleEnterWorldPacket(const EQApplicationPacket *app) {
 			}
 
 			if (tutorial_enabled) {
+				origin_go_tutorial = true;
 				zone_id = RuleI(World, TutorialZoneID);
 				database.MoveCharacterToZone(charid, zone_id);
 			} else {
@@ -916,21 +920,25 @@ bool Client::HandleEnterWorldPacket(const EQApplicationPacket *app) {
 		}
 	}
 
-	if (!zone_id || !ZoneName(zone_id)) {
-		// This is to save people in an invalid zone, once it's removed from the DB
-		database.MoveCharacterToZone(charid, ZoneID("arena"));
-		LogInfo("Zone [{}] not found, moving [{}] to Arena.", zone_id, char_name);
-	}
-
-	if (instance_id) {
-		if (
-			!database.VerifyInstanceAlive(instance_id, GetCharID()) ||
-			!database.VerifyZoneInstance(zone_id, instance_id)
-		) {
-			zone_id = database.MoveCharacterToInstanceSafeReturn(charid, zone_id, instance_id);
-			instance_id = 0;
+	// the target checks as a function: with sharing on they run again when the position changed under the acquire (below)
+	auto validate_target = [&]() {
+		if (!zone_id || !ZoneName(zone_id)) {
+			// This is to save people in an invalid zone, once it's removed from the DB
+			database.MoveCharacterToZone(charid, ZoneID("arena"));
+			LogInfo("Zone [{}] not found, moving [{}] to Arena.", zone_id, char_name);
 		}
-	}
+
+		if (instance_id) {
+			if (
+				!database.VerifyInstanceAlive(instance_id, GetCharID()) ||
+				!database.VerifyZoneInstance(zone_id, instance_id)
+			) {
+				zone_id = database.MoveCharacterToInstanceSafeReturn(charid, zone_id, instance_id);
+				instance_id = 0;
+			}
+		}
+	};
+	validate_target();
 
 	if(!is_player_zoning) {
 		GroupIdRepository::DeleteWhere(
@@ -989,14 +997,29 @@ bool Client::HandleEnterWorldPacket(const EQApplicationPacket *app) {
 			return true;
 		}
 
+		// nS-botorigin3b: a linked bot may have been released (position transfer / death at the bind point) between the profile
+		// read above and the acquire: the destination is decided from the position as it is now, while the client reservation
+		// is held, so zone and coordinates always come from the same write. ReturnHome / Tutorial win as before.
+		if (!is_player_zoning && RuleB(Bots, LinkedDeathRecovery)) {
+			const auto fresh = CharacterDataRepository::FindOne(database, charid);
+			if (fresh.id && (fresh.zone_id != e.zone_id || fresh.zone_instance != e.zone_instance)) {
+				LogInfo("Character [{}]: position changed during the login ({}/{} -> {}/{}), destination re-read", char_name, e.zone_id, e.zone_instance, fresh.zone_id, fresh.zone_instance);
+				zone_id     = fresh.zone_id;
+				instance_id = fresh.zone_instance;
+				if (origin_go_home) {
+					zone_id = database.MoveCharacterToBind(charid, 4);
+				} else if (origin_go_tutorial) {
+					zone_id = RuleI(World, TutorialZoneID);
+					database.MoveCharacterToZone(charid, zone_id);
+				}
+				validate_target();
+			}
+		}
+
 		// nS-botorigin3b: the character logs in while his linked bot is dead (not rezzed): the "bot dead" marker went with the
 		// acquire, so does the bot-death corpse (row and every zone's copy). He stands at his bind point (character_data was
 		// set there when the bot died); the rez effects belong to a real rez only.
 		if (dead_corpse) {
-			if (!BotOriginState::DeleteDeathCorpse(database, dead_corpse)) {
-				LogError("Character [{}]: the bot-death corpse [{}] could not be deleted", char_name, dead_corpse);
-			}
-
 			auto pack = new ServerPacket(ServerOP_DepopPlayerCorpse, sizeof(ServerDepopPlayerCorpse_Struct));
 			auto d = (ServerDepopPlayerCorpse_Struct*) pack->pBuffer;
 			d->DBID       = dead_corpse;

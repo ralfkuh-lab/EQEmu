@@ -466,9 +466,8 @@ Bot::Bot(
 
 	if (current_hp <= 0) {
 		if (deathRuleGoverned) {
-			// nS-botorigin3: with the death rule the recovery state (recovery_pending, applied in Spawn) is the one authority;
-			// a stored HP 0 is only the snapshot of the death, and a character that already paid the penalty must not make
-			// the bot pay it again. The bot comes back with full HP/mana: no full-profile transfer between the modes.
+			// nS-botorigin3b: with the death rule the "bot dead" marker decides how a bot comes back (Bot::Spawn: respawn state
+			// or rez effects), never the stored HP; a stored HP 0 is only the snapshot of the death.
 			current_hp = max_hp;
 			current_mana = max_mana;
 		} else {
@@ -485,8 +484,7 @@ Bot::Bot(
 	SetExtraHaste(database.botdb.GetBotExtraHasteByID(GetBotID()), false);
 }
 
-// The resurrection handling of a bot that comes back from 0 HP (load of a dead ordinary bot; also the rez-effects branch of
-// ApplyRezEffects).
+// The resurrection handling of a bot that comes back from 0 HP (load of an ordinary dead bot).
 bool Bot::ApplyDeathResources()
 {
 	bool applied = true;
@@ -519,16 +517,14 @@ bool Bot::ApplyDeathResources()
 	return applied;
 }
 
-// nS-botorigin3b: a linked bot comes back by a normal resurrection. Mirrors Client::OPRezzAnswer for a player, with the bot
-// rules: a rez spell with rez effects (spell effect description 82 / 39067) = 20 percent HP, no mana, buffs fade, rez sickness;
-// Divine Rez = everything restored; any other rez spell = buffs fade, the bot is whole (the player path leaves HP to the
-// zone-in, which refills a character at 0 HP). false = a required step did not take effect.
-bool Bot::ApplyRezEffects(uint16 spell_id)
+// nS-botorigin3b: the state every way back from "bot dead" starts from, whatever a failed earlier attempt left in the saved
+// profile: resurrection sickness gone, buffs faded like a death does, HP/mana/endurance full (a respawned player).
+void Bot::ResetToRespawnState()
 {
-	const int desc = GetSpellEffectDescriptionNumber(spell_id);
-	if (desc == 82 || desc == 39067) {
-		cur_end = max_end;
-		return ApplyDeathResources();
+	for (int slot = 0; slot < GetMaxTotalSlots(); slot++) {
+		if (IsValidSpell(buffs[slot].spellid) && IsResurrectionSicknessSpell(buffs[slot].spellid)) {
+			BuffFadeBySlot(slot);
+		}
 	}
 
 	if (RuleB(Spells, BuffsFadeOnDeath)) {
@@ -538,19 +534,42 @@ bool Bot::ApplyRezEffects(uint16 spell_id)
 	SetHP(GetMaxHP());
 	SetMana(GetMaxMana());
 	cur_end = max_end;
+}
+
+// nS-botorigin3b: a linked bot comes back by a normal resurrection. The three player cases of Client::OPRezzAnswer (rez-effects
+// spell / Divine Resurrection / any other rez) with the player's Character rules (UseResurrectionSickness, UseOldRaceRezEffects,
+// ResurrectionSicknessSpellID), decided by BotOriginState::DecideRezEffects. Starts from ResetToRespawnState, so "had
+// sickness" is false. false = the sickness that was asked for did not take effect.
+bool Bot::ApplyRezEffects(uint16 spell_id)
+{
+	ResetToRespawnState();
+
+	const auto o = BotOriginState::DecideRezEffects(
+		RuleB(Character, UseResurrectionSickness), GetSpellEffectDescriptionNumber(spell_id), spell_id == SPELL_DIVINE_REZ, false
+	);
+
+	if (o.fade && RuleB(Spells, BuffsFadeOnDeath)) {
+		BuffFadeNonPersistDeath();
+	}
+
+	if (o.hp_pct >= 0)   { SetHP(GetMaxHP() * o.hp_pct / 100); }
+	if (o.mana_pct >= 0) { SetMana(GetMaxMana() * o.mana_pct / 100); }
+	if (o.end_pct >= 0)  { cur_end = max_end * o.end_pct / 100; }
+
+	if (o.sickness) {
+		const bool old_race = RuleB(Character, UseOldRaceRezEffects) &&
+			(GetRace() == Race::Barbarian || GetRace() == Race::Dwarf || GetRace() == Race::Troll || GetRace() == Race::Ogre);
+		return SpellOnTarget(old_race ? RuleI(Character, OldResurrectionSicknessSpellID) : RuleI(Character, ResurrectionSicknessSpellID), this);
+	}
 
 	return true;
 }
 
-// The bot-death corpse of an origin is gone: the row and every zone's copy (this zone's directly, the others by the world).
+// The bot-death corpse row of an origin is already deleted: depop every zone's loaded copy (this zone's by flag, the others by the world).
 void Bot::RemoveDeathCorpse(uint32 corpse_id)
 {
 	if (!corpse_id) {
 		return;
-	}
-
-	if (!BotOriginState::DeleteDeathCorpse(database, corpse_id)) {
-		LogError("Bot-death corpse [{}] could not be deleted", corpse_id);
 	}
 
 	// not deleted here: the rez path runs inside the corpse's own CastRezz (and the spell effect loop); the depop flag lets the
@@ -1408,6 +1427,33 @@ uint8 Bot::GetOriginLevel()
 // nS-botorigin2: the gate for spawning a linked bot for someone else (rule Bots:LinkedBotSharing). The controller must
 // share the origin's account or a real guild (no guild is not a shared guild); then the origin's bot_origin_state row is
 // taken. The table missing or a database failure refuses: without the row nothing guarantees the origin is not online.
+// nS-botorigin3b: the server's own notion of combat, as Raid::IsEngaged uses it per member: a hate list entry (Mob::IsEngaged) or,
+// for a client, a mob aggro on him (Client::GetAggroCount, the crossed-swords state). The controller, his group or his raid.
+bool Bot::PartyInCombat(Client* controller)
+{
+	auto engaged = [](Mob* m) {
+		return m && (m->IsEngaged() || (m->IsClient() && m->CastToClient()->GetAggroCount() > 0));
+	};
+
+	if (!controller || engaged(controller)) {
+		return controller != nullptr;
+	}
+
+	if (auto* g = controller->GetGroup()) {
+		for (auto* m : g->members) {
+			if (engaged(m)) {
+				return true;
+			}
+		}
+	}
+
+	if (auto* r = controller->GetRaid()) {
+		return r->IsEngaged();
+	}
+
+	return false;
+}
+
 bool Bot::AcquireLinkedBot(Client* controller, uint32 origin_character_id, const std::string& bot_name, uint64& session, uint32 rez_corpse_id, uint32& marker)
 {
 	session = 0;
@@ -1438,18 +1484,24 @@ bool Bot::AcquireLinkedBot(Client* controller, uint32 origin_character_id, const
 	const bool death_rule = RuleB(Bots, LinkedDeathRecovery);
 	auto allow = BotOriginState::DeathAllow::None;
 	std::string way_back_hint;
+	bool combat_block = false;
 	if (death_rule) {
 		BotOriginState::Spot bind;
 		const bool bind_known = BotOriginState::BindSpot(database, origin_character_id, bind) == BotOriginState::Status::Ok;
 		if (rez_corpse_id) {
-			allow = BotOriginState::DeathAllow::Corpse;
+			allow = BotOriginState::DeathAllow::Corpse;   // a resurrection is allowed in combat
 		} else if (zone && BotOriginState::SpawnSpotAllowed(database, origin_character_id, zone->GetZoneID(), zone->GetShortName())) {
-			allow = BotOriginState::DeathAllow::Spot;
+			// a respawn without rez only out of combat
+			if (Bot::PartyInCombat(controller)) {
+				combat_block = true;
+			} else {
+				allow = BotOriginState::DeathAllow::Spot;
+			}
 		}
 
 		way_back_hint = fmt::format(
 			"have a resurrection spell cast on its corpse (you must be in that zone){}",
-			bind_known && bind.valid ? fmt::format(", or spawn it in {} or in a zone with a Soulbinder", ZoneName(bind.zone_id, true)) : ", or spawn it in a zone with a Soulbinder"
+			bind_known && bind.valid ? fmt::format(", or spawn it out of combat in {}, in a zone with a Soulbinder or in a druid ring / wizard port destination", ZoneName(bind.zone_id, true)) : ", or spawn it out of combat in a zone with a Soulbinder or in a druid ring / wizard port destination"
 		);
 	}
 
@@ -1469,6 +1521,10 @@ bool Bot::AcquireLinkedBot(Client* controller, uint32 origin_character_id, const
 			return false;
 		}
 		case BotOriginState::Status::Dead:
+			if (combat_block) {
+				controller->Message(Chat::Red, fmt::format("{} cannot be brought back while you or your group is in combat (a resurrection still works).", bot_name).c_str());
+				return false;
+			}
 			controller->Message(Chat::Red, fmt::format("{} is dead: {}.", bot_name, way_back_hint).c_str());
 			return false;
 		default:
@@ -4052,7 +4108,7 @@ void Bot::ReleaseOriginReservation(bool final_save_ok)
 		if (dead) {
 			spot = m_origin_bind;
 			death.corpse_id = m_origin_death_corpse;
-			death.controller_id = _botControllerCharacterID;
+			death.controller_id = m_origin_death_controller;
 		} else {
 			spot = BotOriginState::Spot{true, zone->GetZoneID(), zone->GetInstanceID(), m_Position.x, m_Position.y, m_Position.z, m_Position.w};
 		}
@@ -4075,7 +4131,13 @@ void Bot::ReleaseOriginReservation(bool final_save_ok)
 
 		if (corpse) {
 			if (released) {
-				database.LoadCharacterCorpse(corpse);   // the bot-death corpse appears at the death spot
+				// the bot-death corpse appears at the death spot: loaded AND shown to the clients that are here (AddCorpse sends no
+				// spawn packet; same as the ServerOP_SpawnPlayerCorpse handler)
+				if (auto* c = database.LoadCharacterCorpse(corpse)) {
+					c->Spawn();
+				} else {
+					LogError("Linked bot [{}]: the bot-death corpse [{}] of origin [{}] could not be loaded", bot_name, corpse, origin);
+				}
 			} else {
 				BotOriginState::DeleteDeathCorpse(db, corpse);
 			}
@@ -4143,19 +4205,33 @@ bool Bot::Spawn(Client* botCharacterOwner) {
 		// session and exactly this corpse. Not confirmed: the bot does not go out (the caller deletes it, the row returns to
 		// idle and stays dead), so nobody comes back for free.
 		bool way_back = true;
-		if (m_origin_marker && m_origin_rez_spell) {
-			way_back = ApplyRezEffects(m_origin_rez_spell);
+		if (m_origin_marker) {
+			// always from the same start, decided by the marker and not by the saved profile: a failed earlier attempt may have
+			// saved rez effects / sickness before it could consume the marker
+			if (m_origin_rez_spell) {
+				way_back = ApplyRezEffects(m_origin_rez_spell);
+			} else {
+				ResetToRespawnState();
+			}
 		}
 
 		const bool saved = Save();
-		if (m_origin_marker && (!way_back || !saved || !BotOriginState::ConsumeDeath(database, m_origin_character_id, m_origin_session, m_origin_marker))) {
-			LogError("Linked bot [{}]: the way back of origin [{}] from its death is not confirmed (rez effects {}, save {}), not spawned", GetCleanName(), m_origin_character_id, way_back, saved);
+		// the corpse row goes before the marker: a failure in between leaves a dead bot without a corpse (bind/Soulbinder way back
+		// remains), never a living bot with a marker-less corpse that returns after a restart
+		if (m_origin_marker) {
+			way_back = way_back && saved &&
+				BotOriginState::DeleteDeathCorpse(database, m_origin_marker) &&
+				BotOriginState::ConsumeDeath(database, m_origin_character_id, m_origin_session, m_origin_marker);
+		}
+
+		if (m_origin_marker && !way_back) {
+			LogError("Linked bot [{}]: the way back of origin [{}] from its death is not confirmed (rez effects / corpse / marker / save: ok {}, save {}), not spawned", GetCleanName(), m_origin_character_id, way_back, saved);
 			GetBotOwner()->CastToClient()->Message(Chat::Red, fmt::format("{} cannot be spawned: its return from death could not be completed.", GetCleanName()).c_str());
 			return false;
 		}
 
 		if (m_origin_marker) {
-			Bot::RemoveDeathCorpse(m_origin_marker);   // nothing to rez any more (XP loss is off here, a later rez has no value)
+			Bot::RemoveDeathCorpse(m_origin_marker);   // the row is gone; depop the loaded copies (XP loss is off here, a later rez has no value)
 			m_origin_marker = 0;
 			m_origin_rez_spell = 0;
 		}
@@ -5533,6 +5609,7 @@ bool Bot::Death(Mob *killer_mob, int64 damage, uint16 spell_id, EQ::skills::Skil
 	if (IsLinkedBot() && m_origin_session && m_origin_spawned && RuleB(Bots, LinkedDeathRecovery)) {
 		const BotOriginState::Spot here{true, zone->GetZoneID(), zone->GetInstanceID(), m_Position.x, m_Position.y, m_Position.z, m_Position.w};
 		m_origin_bind = BotOriginState::Spot{};
+		m_origin_death_controller = _botControllerCharacterID;   // Depop() below clears the controller; the marker needs it
 		const bool bind_read = BotOriginState::BindSpot(database, m_origin_character_id, m_origin_bind) == BotOriginState::Status::Ok;
 		if (bind_read && !m_origin_bind.valid) {
 			LogError("Linked bot [{}]: origin [{}] has no bind point (character_bind slot 0), its position stays unchanged", GetCleanName(), m_origin_character_id);

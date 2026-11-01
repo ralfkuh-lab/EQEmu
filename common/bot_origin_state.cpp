@@ -134,6 +134,16 @@ BotOriginState::Status BotOriginState::AcquireClient(Database& db, uint32_t char
 		return Status::Unavailable;
 	}
 
+	// the corpse goes FIRST, guarded by the marker it belongs to: if this fails the login is refused, and if the UPDATE below is
+	// lost to a racing bot spawn, or the process dies in between, the worst case is a dead bot whose corpse is gone (it still has
+	// the bind/Soulbinder way back) -- never a marker-less leftover corpse that comes back after a restart as an ordinary one
+	if (death_rule && dead.corpse_id && !Run(db, fmt::format(
+		"DELETE c FROM `character_corpses` c JOIN `bot_origin_state` s ON s.`death_corpse_id` = c.`id` "
+		"WHERE c.`id` = {} AND s.`character_id` = {} AND s.`mode` = 'idle'", dead.corpse_id, character_id
+	))) {
+		return Status::Unavailable;
+	}
+
 	session = NewSession();
 	if (!Run(db, fmt::format(
 		"UPDATE `bot_origin_state` SET `mode` = 'client', `controller_id` = {0}, `session_id` = {1}, `holder_id` = 0, `handoff_ready` = 1{2} "
@@ -444,5 +454,57 @@ bool BotOriginState::SpawnSpotAllowed(Database& db, uint32_t origin_id, uint32_t
 		c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
 	}
 
-	return SoulbinderZones(db).count(lower) > 0;
+	return SoulbinderZones(db).count(lower) > 0 || TeleportZones(db).count(lower) > 0;
+}
+
+BotOriginState::RezOutcome BotOriginState::DecideRezEffects(bool use_sickness_rule, int effect_description, bool divine_rez, bool had_sickness)
+{
+	RezOutcome o;
+
+	// the condition as written in Client::OPRezzAnswer: (rule && 82) || 39067
+	if ((use_sickness_rule && effect_description == 82) || effect_description == 39067) {
+		o.hp_pct = 20;
+		o.mana_pct = 0;
+		o.fade = true;
+		o.sickness = true;
+	} else if (divine_rez) {
+		o.hp_pct = o.mana_pct = o.end_pct = 100;
+		o.fade = true;
+	} else if (use_sickness_rule) {
+		o.fade = true;
+		o.sickness = had_sickness;
+	} else {
+		o.hp_pct = o.mana_pct = o.end_pct = 5;
+	}
+
+	return o;
+}
+
+const std::set<std::string>& BotOriginState::TeleportZones(Database& db)
+{
+	static std::set<std::string> zones;
+	static bool loaded = false;
+
+	if (!loaded) {
+		std::string effects;
+		for (int slot = 1; slot <= 12; slot++) {
+			effects += fmt::format("{}s.`effectid{}` IN (83, 104)", slot > 1 ? " OR " : "", slot);
+		}
+
+		// Druid = classes6, Wizard = classes13; 255 = cannot use it
+		auto results = db.QueryDatabase(fmt::format(
+			"SELECT DISTINCT LOWER(s.`teleport_zone`) FROM `spells_new` s JOIN `zone` z ON LOWER(z.`short_name`) = LOWER(s.`teleport_zone`) "
+			"WHERE s.`teleport_zone` NOT IN ('', 'same', 'bind') AND (s.`classes6` BETWEEN 1 AND 254 OR s.`classes13` BETWEEN 1 AND 254) AND ({})",
+			effects
+		));
+		if (results.Success()) {
+			for (auto row : results) {
+				zones.insert(row[0]);
+			}
+
+			loaded = !zones.empty();
+		}
+	}
+
+	return zones;
 }

@@ -441,6 +441,7 @@ public:
 	uint32 GetOriginCharacterID() const { return m_origin_character_id; }
 	uint8 GetOriginLevel();
 	static uint8 ResolveOriginLevel(uint32 origin_character_id);
+	static bool PartyInCombat(Client* controller);   // nS-botorigin3b
 	static bool AcquireLinkedBot(Client* controller, uint32 origin_character_id, const std::string& bot_name, uint64& session, uint32 rez_corpse_id, uint32& marker);
 	bool OriginAllowsSpell(uint16 spell_id) const;
 	// nS-botorigin5: the kill XP of this linked bot goes to its origin character (rule Bots:LinkedBotXP)
@@ -827,6 +828,7 @@ public:
 	void SetOriginWayBack(uint32 marker, uint16 rez_spell_id) { m_origin_marker = marker; m_origin_rez_spell = rez_spell_id; }
 	void SetSpawnAt(const glm::vec4& position) { m_spawn_at = position; m_spawn_at_set = true; }   // nS-botorigin3b: spawn here, not at the controller
 	bool ApplyDeathResources();
+	void ResetToRespawnState();
 	bool ApplyRezEffects(uint16 spell_id);   // what Client::OPRezzAnswer does for a player, with the bot rules
 	// the bot-death corpse is gone (deleted row, every zone's copy); also used by the rez path
 	static void RemoveDeathCorpse(uint32 corpse_id);
@@ -1200,6 +1202,7 @@ private:
 	bool m_spawn_at_set = false;
 	uint32 m_origin_marker = 0;       // nS-botorigin3b: "bot dead" marker (corpse id) this spawn is the way back from
 	uint16 m_origin_rez_spell = 0;    // ... and the rez spell if the way back is a resurrection
+	uint32 m_origin_death_controller = 0; // the controller at the moment of death (Depop clears _botControllerCharacterID)
 	uint32 m_origin_death_corpse = 0; // the corpse this bot left when it died (created before the release)
 	BotOriginState::Spot m_origin_bind;   // where the dead origin stands: its bind point
 	uint32 m_origin_character_id = 0;
