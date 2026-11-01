@@ -4172,7 +4172,15 @@ void Bot::ReleaseOriginReservation(bool final_save_ok)
 			BotOriginXP::AdoptOrphan(m_origin_character_id, m_origin_session, std::move(m_xp_ledger), [release](Database& db) { return release(db, false); });
 			m_xp_ledger = BotOriginXP::Ledger{};
 		} else {
-			LogError("Linked bot [{}]: {} XP share(s) of origin [{}] are lost: the bot is removed after a failed final save and the origin stays locked", GetCleanName(), m_xp_ledger.Pending(), m_origin_character_id);
+			// acceptance 2 (XQ5): a failed final save keeps the reservation locked, but the shares are not dropped: the ledger
+			// outlives the bot and books them (the locked row still names this session and holder); its "release" only reports
+			// that the row stays locked, the recovery SQL with the stack down remains the way out
+			LogError("Linked bot [{}]: final save failed with {} unbooked XP share(s) of origin [{}]: they are booked in the background, bot_origin_state stays locked (session {})", GetCleanName(), m_xp_ledger.Pending(), m_origin_character_id, m_origin_session);
+			BotOriginXP::AdoptOrphan(m_origin_character_id, m_origin_session, std::move(m_xp_ledger), [bot_name, origin, session](Database&) {
+				LogError("Linked bot [{}]: the XP shares of origin [{}] are booked; its final save had failed, bot_origin_state stays locked (session {})", bot_name, origin, session);
+				return true;
+			});
+			m_xp_ledger = BotOriginXP::Ledger{};
 		}
 
 		m_origin_session = 0;
