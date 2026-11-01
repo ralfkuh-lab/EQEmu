@@ -40,6 +40,7 @@
 #include "common/seperator.h"
 #include "common/serverinfo.h"
 #include "common/strings.h"
+#include "zone/bot_origin_xp.h"
 #include "zone/dynamic_zone.h"
 #include "zone/guild_mgr.h"
 #include "zone/map.h"
@@ -1580,8 +1581,12 @@ bool Zone::Process() {
 	if (!staticzone) {
 		if (autoshutdown_timer.Check()) {
 			ResetShutdownTimer();
-			if (numclients == 0) {
+			// acceptance 3: an empty zone that still books XP shares of removed linked bots (orphaned ledgers) stays up
+			if (numclients == 0 && BotOriginXP::OrphanCount() == 0) {
 				return false;
+			}
+			if (numclients == 0) {
+				LogInfo("Zone stays up: {} orphaned XP ledger(s) still booking", BotOriginXP::OrphanCount());
 			}
 		}
 	}
