@@ -12,6 +12,7 @@
 #include <cctype>
 #include <memory>
 #include <random>
+#include <vector>
 
 namespace {
 
@@ -712,17 +713,51 @@ BotOriginState::TxResult BotOriginState::ConsumeDeathWithCorpse(Database& tx, ui
 	return t.unknown ? TxResult::Unknown : TxResult::RolledBack;
 }
 
+// The decision about an unanswered COMMIT is taken with LOCKING current reads on an independent connection: the old transaction still
+// holds the state row's lock until it has really committed or rolled back, so the read waits for it. A plain consistent read could see
+// the old snapshot (old marker, corpse still there) while the commit is in flight and call that "not committed". A lock wait that times
+// out or any other error is Unclear, never NotCommitted.
+namespace {
+bool LockedState(Database& db, uint32_t origin_id, std::vector<std::string>& row)
+{
+	auto r = db.QueryDatabase(std::string(fmt::format(
+		"SELECT `mode`, `session_id`, `death_corpse_id` FROM `bot_origin_state` WHERE `character_id` = {} FOR UPDATE", origin_id)), false);
+	if (!r.Success() || !r.RowCount()) {
+		return false;
+	}
+
+	auto first = r.begin();
+	row = {first[0], first[1], first[2]};
+
+	return true;
+}
+
+bool LockedCorpse(Database& db, uint32_t corpse_id, bool& exists)
+{
+	auto r = db.QueryDatabase(std::string(fmt::format("SELECT `id` FROM `character_corpses` WHERE `id` = {} FOR UPDATE", corpse_id)), false);
+	if (!r.Success()) {
+		return false;
+	}
+
+	exists = r.RowCount() != 0;
+
+	return true;
+}
+}
+
 BotOriginState::Outcome BotOriginState::ResolveConsume(Database& db, uint32_t origin_id, uint64_t session, uint32_t corpse_id)
 {
-	auto st = db.QueryDatabase(fmt::format(
-		"SELECT `death_corpse_id` FROM `bot_origin_state` WHERE `character_id` = {} AND `mode` = 'bot' AND `session_id` = {}", origin_id, session));
-	auto co = db.QueryDatabase(fmt::format("SELECT COUNT(*) FROM `character_corpses` WHERE `id` = {}", corpse_id));
-	if (!st.Success() || !co.Success() || !st.RowCount() || !co.RowCount()) {
+	std::vector<std::string> row;
+	bool corpse_exists = false;
+	if (!LockedState(db, origin_id, row) || !LockedCorpse(db, corpse_id, corpse_exists)) {
 		return Outcome::Unclear;
 	}
 
-	const auto marker = std::stoul(st.begin()[0]);
-	const bool corpse_exists = std::stoul(co.begin()[0]) != 0;
+	if (row[0] != "bot" || std::stoull(row[1]) != session) {
+		return Outcome::Unclear;
+	}
+
+	const auto marker = std::stoul(row[2]);
 	if (marker == 0 && !corpse_exists) {
 		return Outcome::Committed;
 	}
@@ -736,24 +771,30 @@ BotOriginState::Outcome BotOriginState::ResolveConsume(Database& db, uint32_t or
 
 BotOriginState::Outcome BotOriginState::ResolveClientAcquire(Database& db, uint32_t origin_id, uint64_t session, uint32_t corpse_id)
 {
-	auto st = db.QueryDatabase(fmt::format("SELECT `mode`, `session_id`, `death_corpse_id` FROM `bot_origin_state` WHERE `character_id` = {}", origin_id));
-	auto co = db.QueryDatabase(fmt::format("SELECT COUNT(*) FROM `character_corpses` WHERE `id` = {}", corpse_id));
-	if (!st.Success() || !co.Success() || !st.RowCount() || !co.RowCount()) {
+	std::vector<std::string> row;
+	bool corpse_exists = false;
+	if (!LockedState(db, origin_id, row) || !LockedCorpse(db, corpse_id, corpse_exists)) {
 		return Outcome::Unclear;
 	}
 
-	auto row = st.begin();
-	const std::string mode = row[0];
-	const bool corpse_exists = std::stoul(co.begin()[0]) != 0;
-	if (mode == "client" && std::stoull(row[1]) == session && std::stoul(row[2]) == 0 && !corpse_exists) {
+	if (row[0] == "client" && std::stoull(row[1]) == session && std::stoul(row[2]) == 0 && !corpse_exists) {
 		return Outcome::Committed;
 	}
 
-	if (mode == "idle" && std::stoul(row[2]) == corpse_id && corpse_exists) {
+	if (row[0] == "idle" && std::stoul(row[2]) == corpse_id && corpse_exists) {
 		return Outcome::NotCommitted;
 	}
 
 	return Outcome::Unclear;
+}
+
+// The login-while-dead move to the tutorial zone: the COMPLETE destination is persisted, instance 0 included (MoveCharacterToZone, the
+// general helper, leaves zone_instance alone and is not changed for its other callers).
+bool BotOriginState::MoveToTutorial(Database& db, uint32_t character_id, uint32_t tutorial_zone)
+{
+	return Run(db, fmt::format(
+		"UPDATE `character_data` SET `zone_id` = {}, `zone_instance` = 0, `x` = -1, `y` = -1, `z` = -1 WHERE `id` = {}", tutorial_zone, character_id
+	));
 }
 
 int BotOriginState::g_position_read_faults = 0;

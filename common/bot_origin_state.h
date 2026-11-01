@@ -122,6 +122,7 @@ bool ConsumeDeath(Database& db, uint32_t origin_id, uint64_t session, uint32_t c
 enum class TxResult { Done, RolledBack, Unknown };
 enum class Outcome { Committed, NotCommitted, Unclear };
 TxResult ConsumeDeathWithCorpse(Database& tx, uint32_t origin_id, uint64_t session, uint32_t corpse_id);
+// (both resolve with locking current reads, see the .cpp)
 Outcome ResolveConsume(Database& db, uint32_t origin_id, uint64_t session, uint32_t corpse_id);
 // the same for the death variant of AcquireClient (internal; exposed for the tests)
 Outcome ResolveClientAcquire(Database& db, uint32_t origin_id, uint64_t session, uint32_t corpse_id);
@@ -136,6 +137,9 @@ extern int g_position_read_faults;   // tests: the next N reads fail
 // that move actually wrote -- read back by the caller). Never a mix.
 struct LoginTarget { uint32_t zone_id = 0; uint32_t instance_id = 0; };
 LoginTarget LoginTargetFromPosition(const Spot& position);
+
+// The tutorial move after a position transfer: zone, instance 0 and the safe coordinates in one UPDATE.
+bool MoveToTutorial(Database& db, uint32_t character_id, uint32_t tutorial_zone);
 
 // The origin's bind point (character_bind slot 0). valid = false when it has none.
 Status BindSpot(Database& db, uint32_t character_id, Spot& spot);

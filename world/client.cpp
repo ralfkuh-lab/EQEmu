@@ -1016,7 +1016,7 @@ bool Client::HandleEnterWorldPacket(const EQApplicationPacket *app) {
 			if (origin_go_home || origin_go_tutorial) {
 				const bool moved = origin_go_home ?
 					database.MoveCharacterToBind(charid, 4) != 0 :
-					database.MoveCharacterToZone(charid, RuleI(World, TutorialZoneID));
+					BotOriginState::MoveToTutorial(database, charid, RuleI(World, TutorialZoneID));
 				if (!moved || BotOriginState::ReadPosition(database, charid, written) != BotOriginState::Status::Ok) {
 					LogError("Character [{}] is refused: the ReturnHome / Tutorial move could not be applied or read back", char_name);
 					eqs->Close();
