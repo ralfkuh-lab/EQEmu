@@ -257,8 +257,15 @@ bool DBcore::Open(uint32 *errnum, char *errbuf)
 		return true;
 	}
 	if (GetStatus() == Error) {
-		mysql_close(mysql);
-		mysql_init(mysql);        // Initialize structure again
+		// mysql_close() frees a handle that mysql_init(nullptr) allocated, so re-initialising the SAME pointer afterwards
+		// (mysql_init(mysql)) wrote into freed memory and every later call used it: use-after-free / heap corruption on each
+		// reconnect. Take a fresh handle instead. A handle that is only shared (SetMySQL, mysqlOwner == false) belongs to its
+		// owner and is neither closed nor freed here.
+		if (mysqlOwner) {
+			mysql_close(mysql);
+		}
+		mysql      = mysql_init(nullptr);
+		mysqlOwner = true;
 	}
 	if (m_host.empty()) {
 		return false;
