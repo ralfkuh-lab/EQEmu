@@ -2346,7 +2346,14 @@ bool Corpse::TryBotDeathRezz(uint16 spell_id, Mob *caster)
 		return true;
 	}
 
-	bot->SetSpawnAt(glm::vec4(m_Position.x, m_Position.y, GetFixedZ(m_Position), m_Position.w));
+	// the ground at the corpse; without a usable map (GetFixedZ -> BEST_Z_INVALID) the corpse's own Z, never -99999 (the bot would
+	// fall out of the world, die there and leave an unreachable corpse -- seen on the test stack)
+	float spawn_z = GetFixedZ(m_Position);
+	if (spawn_z <= BEST_Z_INVALID + 1.0f) {
+		spawn_z = m_Position.z;
+	}
+
+	bot->SetSpawnAt(glm::vec4(m_Position.x, m_Position.y, spawn_z, m_Position.w));
 	if (!bot->Spawn(controller)) {
 		tell(fmt::format("{}'s bot could not be brought back (see the zone log, nothing changed).", who));
 		safe_delete(bot);

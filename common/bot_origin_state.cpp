@@ -33,7 +33,10 @@ public:
 		auto r = db.QueryDatabase(q, false);   // retry off: never continued on a new connection
 		if (!r.Success()) {
 			LogError("bot_origin_state tx: [{}] failed (error {}: {})", q, r.ErrorNumber(), r.ErrorMessage());
-			if (r.ErrorNumber() == 2006 || r.ErrorNumber() == 2013 || db.GetStatus() != DBcore::Connected) {
+			// a transport-level loss: 2006 gone away, 2013 lost during query, 2055 lost (extended), 1927 connection killed (KILL from
+			// the server side, found on the test stack: DBcore keeps such a connection 'Connected'), 1053 server shutdown, 1317 interrupted
+			const auto en = r.ErrorNumber();
+			if (en == 2006 || en == 2013 || en == 2055 || en == 1927 || en == 1053 || en == 1317 || db.GetStatus() != DBcore::Connected) {
 				lost = true;
 			}
 
@@ -50,6 +53,7 @@ public:
 	bool Begin()
 	{
 		if (!Exec("START TRANSACTION")) {
+			lost = true;   // no transaction could be opened on this connection: it is replaced for the next attempt
 			return false;
 		}
 
@@ -238,7 +242,7 @@ BotOriginState::Status BotOriginState::AcquireClient(Database& db, uint32_t char
 		if (ok) {
 			auto locked = tx->QueryDatabase(fmt::format("SELECT `mode`, `death_corpse_id` FROM `bot_origin_state` WHERE `character_id` = {} FOR UPDATE", character_id), false);
 			if (!locked.Success()) {
-				t.lost = t.lost || locked.ErrorNumber() == 2006 || locked.ErrorNumber() == 2013 || tx->GetStatus() != DBcore::Connected;
+				{ const auto en = locked.ErrorNumber(); t.lost = t.lost || en == 2006 || en == 2013 || en == 2055 || en == 1927 || en == 1053 || en == 1317 || tx->GetStatus() != DBcore::Connected; }
 				ok = false;
 			} else {
 				ok = locked.RowCount() &&
@@ -661,6 +665,11 @@ void BotOriginState::UseTxConnection(Database* db)
 void BotOriginState::ForgetTxConnection()
 {
 	g_tx_dropped = true;
+}
+
+bool BotOriginState::TxConnectionDropped()
+{
+	return g_tx_dropped;
 }
 
 Database* BotOriginState::TxConnection()

@@ -780,12 +780,16 @@ Client::~Client() {
 
 	// we save right now, because the client might be zoning and the world
 	// will need this data right away
+	// nS-botorigin3b (finding F-A): a client that vanished BEFORE its data was loaded (disconnect during the zone-in) has nothing to
+	// save -- Save() refuses on purpose, and the database holds exactly what the previous zone wrote before it opened the handoff.
+	// That is no failed save: the reservation can be given back instead of staying 'client' until a relog or the recovery SQL.
+	const bool data_loaded = ClientDataLoaded();
 	const bool final_save_ok = Save(2); // This fails when database destructor is called first on shutdown
 
 	// nS-botorigin2: the reservation ends only after a successful final save; a zoning client keeps it for the next
 	// zone (handoff). A failed save leaves the row locked (recovery SQL with the stack down), never a silent release.
 	if (m_origin_session) {
-		if (!final_save_ok) {
+		if (!final_save_ok && data_loaded) {
 			LogError("Client [{}] ({}): final save failed, bot_origin_state stays locked (session {})", GetCleanName(), CharacterID(), m_origin_session);
 		} else if (!BotOriginState::ReleaseClient(database, CharacterID(), m_origin_session, bZoning)) {
 			LogError("Client [{}] ({}): bot_origin_state release failed (session {})", GetCleanName(), CharacterID(), m_origin_session);

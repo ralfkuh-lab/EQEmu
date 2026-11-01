@@ -57,6 +57,7 @@ void UseTxConnection(Database* db);
 // The private connection was lost (or a statement hit a transport error): it is dropped WITHOUT any further statement on it (no
 // ROLLBACK: the server rolls an open transaction back when the connection ends) and the next TxConnection() is a fresh object.
 void ForgetTxConnection();
+bool TxConnectionDropped();   // tests: ForgetTxConnection was called since the last UseTxConnection
 // tests: run the real COMMIT but report its acknowledgement as lost / run a callback right after START TRANSACTION
 extern bool g_tx_commit_ack_lost;
 extern std::function<void()> g_tx_after_start;
