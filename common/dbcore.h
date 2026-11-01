@@ -51,7 +51,7 @@ public:
 
 	DBcore();
 	~DBcore();
-	eStatus GetStatus() { return pStatus; }
+	eStatus GetStatus() { return m_link->status; }
 	// every query that finally failed in this process (all DBcore instances); a save compares it before/after to know
 	// that nothing in it failed, including the void wrappers (nS-botorigin2)
 	// DIAGNOSTICS ONLY (log lines); never a release authority — it mixes in every thread's failures
@@ -73,10 +73,13 @@ public:
 
 	bool DoesTableExist(const std::string& table_name);
 
+	// Share o's connection: handle, status, credentials AND mutex travel together in one reference-counted Link. A reconnect by
+	// either side (the owner or a borrower that found the error) replaces the handle inside the Link, so every sharer always uses the
+	// current handle; the handle is closed when the last sharer is gone, in any destruction order.
 	void SetMySQL(const DBcore& o)
 	{
-		mysql      = o.mysql;
-		mysqlOwner = false;
+		m_link  = o.m_link;
+		m_mutex = o.m_mutex;
 	}
 	void SetMutex(const std::shared_ptr<Mutex>& mutex);
 
@@ -101,33 +104,40 @@ protected:
 private:
 	bool Open(uint32 *errnum = nullptr, char *errbuf = nullptr);
 
-	MYSQL*  mysql = nullptr;
-	bool    mysqlOwner = true;
-	eStatus pStatus = Closed;
+	struct Link {
+		MYSQL*  mysql = nullptr;
+		eStatus status = Closed;
+		std::string host;
+		std::string user;
+		std::string password;
+		std::string database;
+		bool   compress = false;
+		uint32 port = 0;
+		bool   ssl = false;
+
+		Link() : mysql(mysql_init(nullptr)) {}
+		Link(const Link&) = delete;
+		Link& operator=(const Link&) = delete;
+		~Link() { if (mysql) { mysql_close(mysql); } }
+	};
+
+	std::shared_ptr<Link> m_link = std::make_shared<Link>();
 
 	std::shared_ptr<Mutex> m_mutex;
 
 	std::string origin_host;
-
-	std::string m_host;
-	std::string m_user;
-	std::string m_password;
-	std::string m_database;
-	bool   pCompress = false;
-	uint32 pPort = 0;
-	bool   pSSL = false;
 
 	// allows multiple queries to be executed within the same query
 	// do not use this under normal operation
 	// we use this during database migrations only currently
 	void SetMultiStatementsOn()
 	{
-		mysql_set_server_option(mysql, MYSQL_OPTION_MULTI_STATEMENTS_ON);
+		mysql_set_server_option(m_link->mysql, MYSQL_OPTION_MULTI_STATEMENTS_ON);
 	}
 
 	// disables multiple statements to be executed in one query
 	void SetMultiStatementsOff()
 	{
-		mysql_set_server_option(mysql, MYSQL_OPTION_MULTI_STATEMENTS_OFF);
+		mysql_set_server_option(m_link->mysql, MYSQL_OPTION_MULTI_STATEMENTS_OFF);
 	}
 };

@@ -35,21 +35,13 @@
 #endif
 
 DBcore::DBcore()
-	: mysql(mysql_init(nullptr))
-	, m_mutex(std::make_shared<Mutex>())
+	: m_mutex(std::make_shared<Mutex>())
 {
 }
 
 DBcore::~DBcore()
 {
-	/**
-	 * This prevents us from doing a double free in multi-tenancy setups where we
-	 * are re-using the default database connection pointer when we dont have an
-	 * external configuration setup ex: (content_database)
-	 */
-	if (mysqlOwner) {
-		mysql_close(mysql);
-	}
+	// the Link closes the handle when its last sharer is gone (owner and borrowers alike, in any order)
 }
 
 // Sends the MySQL server a keepalive
@@ -61,7 +53,7 @@ void DBcore::ping()
 		return;
 	}
 
-	mysql_ping(mysql);
+	mysql_ping(m_link->mysql);
 	m_mutex->unlock();
 }
 
@@ -107,16 +99,16 @@ MySQLRequestResult DBcore::QueryDatabase(const char *query, uint32 querylen, boo
 	std::scoped_lock lock(*m_mutex);
 
 	// Reconnect if we are not connected before hand.
-	if (pStatus != Connected) {
+	if (m_link->status != Connected) {
 		Open();
 	}
 
 	// request query. != 0 indicates some kind of error.
-	if (mysql_real_query(mysql, query, querylen) != 0) {
-		unsigned int errorNumber = mysql_errno(mysql);
+	if (mysql_real_query(m_link->mysql, query, querylen) != 0) {
+		unsigned int errorNumber = mysql_errno(m_link->mysql);
 
 		if (errorNumber == CR_SERVER_GONE_ERROR) {
-			pStatus = Error;
+			m_link->status = Error;
 		}
 
 		// error appears to be a disconnect error, may need to try again.
@@ -133,34 +125,34 @@ MySQLRequestResult DBcore::QueryDatabase(const char *query, uint32 querylen, boo
 
 			}
 
-			pStatus = Error;
+			m_link->status = Error;
 			++g_failed_queries;
 		++t_failed_queries;
 
 			auto errorBuffer = new char[MYSQL_ERRMSG_SIZE];
 
-			snprintf(errorBuffer, MYSQL_ERRMSG_SIZE, "#%i: %s", mysql_errno(mysql), mysql_error(mysql));
+			snprintf(errorBuffer, MYSQL_ERRMSG_SIZE, "#%i: %s", mysql_errno(m_link->mysql), mysql_error(m_link->mysql));
 
-			return MySQLRequestResult(nullptr, 0, 0, 0, 0, (uint32) mysql_errno(mysql), errorBuffer);
+			return MySQLRequestResult(nullptr, 0, 0, 0, 0, (uint32) mysql_errno(m_link->mysql), errorBuffer);
 		}
 
 		++g_failed_queries;
 		++t_failed_queries;
 		auto errorBuffer = new char[MYSQL_ERRMSG_SIZE];
-		snprintf(errorBuffer, MYSQL_ERRMSG_SIZE, "#%i: %s", mysql_errno(mysql), mysql_error(mysql));
+		snprintf(errorBuffer, MYSQL_ERRMSG_SIZE, "#%i: %s", mysql_errno(m_link->mysql), mysql_error(m_link->mysql));
 
 		/**
 		 * Error logging
 		 */
-		if (mysql_errno(mysql) > 0 && query[0] != '\0') {
-			LogMySQLError("MySQL Error ({}) [{}] Query [{}]", mysql_errno(mysql), mysql_error(mysql), query);
+		if (mysql_errno(m_link->mysql) > 0 && query[0] != '\0') {
+			LogMySQLError("MySQL Error ({}) [{}] Query [{}]", mysql_errno(m_link->mysql), mysql_error(m_link->mysql), query);
 		}
 
-		return MySQLRequestResult(nullptr, 0, 0, 0, 0, mysql_errno(mysql), errorBuffer);
+		return MySQLRequestResult(nullptr, 0, 0, 0, 0, mysql_errno(m_link->mysql), errorBuffer);
 	}
 
 	// successful query. get results.
-	MYSQL_RES *res     = mysql_store_result(mysql);
+	MYSQL_RES *res     = mysql_store_result(m_link->mysql);
 	uint32    rowCount = 0;
 
 	if (res != nullptr) {
@@ -169,10 +161,10 @@ MySQLRequestResult DBcore::QueryDatabase(const char *query, uint32 querylen, boo
 
 	MySQLRequestResult requestResult(
 		res,
-		(uint32) mysql_affected_rows(mysql),
+		(uint32) mysql_affected_rows(m_link->mysql),
 		rowCount,
-		(uint32) mysql_field_count(mysql),
-		(uint32) mysql_insert_id(mysql)
+		(uint32) mysql_field_count(m_link->mysql),
+		(uint32) mysql_insert_id(m_link->mysql)
 	);
 
 	if (EQEmuLogSys::Instance()->log_settings[Logs::MySQLQuery].is_category_enabled == 1) {
@@ -218,7 +210,7 @@ uint32 DBcore::DoEscapeString(char *tobuf, const char *frombuf, uint32 fromlen)
 {
 //	No good reason to lock the DB, we only need it in the first place to check char encoding.
 //	LockMutex lock(&MDatabase);
-	return mysql_real_escape_string(mysql, tobuf, frombuf, fromlen);
+	return mysql_real_escape_string(m_link->mysql, tobuf, frombuf, fromlen);
 }
 
 bool DBcore::Open(
@@ -235,13 +227,13 @@ bool DBcore::Open(
 {
 	std::scoped_lock lock(*m_mutex);
 
-	m_host = iHost;
-	m_user = iUser;
-	m_password = iPassword;
-	m_database = iDatabase;
-	pCompress = iCompress;
-	pPort     = iPort;
-	pSSL      = iSSL;
+	m_link->host = iHost;
+	m_link->user = iUser;
+	m_link->password = iPassword;
+	m_link->database = iDatabase;
+	m_link->compress = iCompress;
+	m_link->port     = iPort;
+	m_link->ssl      = iSSL;
 	return Open(errnum, errbuf);
 }
 
@@ -258,16 +250,12 @@ bool DBcore::Open(uint32 *errnum, char *errbuf)
 	}
 	if (GetStatus() == Error) {
 		// mysql_close() frees a handle that mysql_init(nullptr) allocated, so re-initialising the SAME pointer afterwards
-		// (mysql_init(mysql)) wrote into freed memory and every later call used it: use-after-free / heap corruption on each
-		// reconnect. Take a fresh handle instead. A handle that is only shared (SetMySQL, mysqlOwner == false) belongs to its
-		// owner and is neither closed nor freed here.
-		if (mysqlOwner) {
-			mysql_close(mysql);
-		}
-		mysql      = mysql_init(nullptr);
-		mysqlOwner = true;
+		// (mysql_init(m_link->mysql)) wrote into freed memory and every later call used it. Take a fresh handle instead -- inside the shared
+		// Link, so everyone who shares this connection (SetMySQL) sees the new handle and nobody keeps the freed one.
+		mysql_close(m_link->mysql);
+		m_link->mysql = mysql_init(nullptr);
 	}
-	if (m_host.empty()) {
+	if (m_link->host.empty()) {
 		return false;
 	}
 	/*
@@ -276,35 +264,35 @@ bool DBcore::Open(uint32 *errnum, char *errbuf)
 	what the function was tring to set it to, therefore the function would think it failed
 	*/
 	uint32 flags = CLIENT_FOUND_ROWS;
-	if (pCompress) {
+	if (m_link->compress) {
 		flags |= CLIENT_COMPRESS;
 	}
 
 	//todo: we need to revisit this ssl handling later
 	//the whole connect code is ancient and tls is starting to come as a default requirement for many db setups
-	if (pSSL) {
+	if (m_link->ssl) {
 		flags |= CLIENT_SSL;
 	}
 	else {
 		int off = 0;
-		mysql_options(mysql, MYSQL_OPT_SSL_ENFORCE, &off);
-		mysql_options(mysql, MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &off);
+		mysql_options(m_link->mysql, MYSQL_OPT_SSL_ENFORCE, &off);
+		mysql_options(m_link->mysql, MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &off);
 	}
-	if (mysql_real_connect(mysql, m_host.c_str(), m_user.c_str(), m_password.c_str(), m_database.c_str(), pPort, nullptr, flags)) {
-		pStatus = Connected;
+	if (mysql_real_connect(m_link->mysql, m_link->host.c_str(), m_link->user.c_str(), m_link->password.c_str(), m_link->database.c_str(), m_link->port, nullptr, flags)) {
+		m_link->status = Connected;
 
-		SetOriginHost(m_host);
+		SetOriginHost(m_link->host);
 
 		return true;
 	}
 	else {
 		if (errnum) {
-			*errnum = mysql_errno(mysql);
+			*errnum = mysql_errno(m_link->mysql);
 		}
 		if (errbuf) {
-			snprintf(errbuf, MYSQL_ERRMSG_SIZE, "#%i: %s", mysql_errno(mysql), mysql_error(mysql));
+			snprintf(errbuf, MYSQL_ERRMSG_SIZE, "#%i: %s", mysql_errno(m_link->mysql), mysql_error(m_link->mysql));
 		}
-		pStatus = Error;
+		m_link->status = Error;
 		return false;
 	}
 }
@@ -323,7 +311,7 @@ std::string DBcore::Escape(const std::string& s)
 {
 	const std::size_t s_len = s.length();
 	std::vector<char> temp((s_len * 2) + 1, '\0');
-	mysql_real_escape_string(mysql, temp.data(), s.c_str(), s_len);
+	mysql_real_escape_string(m_link->mysql, temp.data(), s.c_str(), s_len);
 
 	return temp.data();
 }
@@ -346,29 +334,29 @@ MySQLRequestResult DBcore::QueryDatabaseMulti(const std::string &query)
 	std::scoped_lock lock(*m_mutex);
 
 	// Reconnect if we are not connected before hand.
-	if (pStatus != Connected) {
+	if (m_link->status != Connected) {
 		Open();
 	}
 	auto r = MySQLRequestResult{};
 
-	int status = mysql_real_query(mysql, query.c_str(), query.length());
+	int status = mysql_real_query(m_link->mysql, query.c_str(), query.length());
 
 	// process single result
 	if (status != 0) {
-		unsigned int error_number = mysql_errno(mysql);
+		unsigned int error_number = mysql_errno(m_link->mysql);
 
 		if (error_number == CR_SERVER_GONE_ERROR) {
-			pStatus = Error;
+			m_link->status = Error;
 		}
 
 		// error logging
-		if (mysql_errno(mysql) > 0 && query.length() > 0 && mysql_errno(mysql) != 1065) {
-			std::string error_raw   = fmt::format("{}", mysql_error(mysql));
+		if (mysql_errno(m_link->mysql) > 0 && query.length() > 0 && mysql_errno(m_link->mysql) != 1065) {
+			std::string error_raw   = fmt::format("{}", mysql_error(m_link->mysql));
 			std::string mysql_err   = Strings::Trim(error_raw);
 			std::string clean_query = Strings::Replace(query, "\n", "");
-			LogMySQLError("[{}] ({}) query [{}]", mysql_err, mysql_errno(mysql), clean_query);
+			LogMySQLError("[{}] ({}) query [{}]", mysql_err, mysql_errno(m_link->mysql), clean_query);
 
-			MYSQL_RES *res = mysql_store_result(mysql);
+			MYSQL_RES *res = mysql_store_result(m_link->mysql);
 
 			uint32 row_count = 0;
 			if (res) {
@@ -377,15 +365,15 @@ MySQLRequestResult DBcore::QueryDatabaseMulti(const std::string &query)
 
 			r = MySQLRequestResult(
 				res,
-				(uint32) mysql_affected_rows(mysql),
+				(uint32) mysql_affected_rows(m_link->mysql),
 				row_count,
-				(uint32) mysql_field_count(mysql),
-				(uint32) mysql_insert_id(mysql)
+				(uint32) mysql_field_count(m_link->mysql),
+				(uint32) mysql_insert_id(m_link->mysql)
 			);
 
-			std::string error_message = mysql_error(mysql);
+			std::string error_message = mysql_error(m_link->mysql);
 			r.SetErrorMessage(error_message);
-			r.SetErrorNumber(mysql_errno(mysql));
+			r.SetErrorNumber(mysql_errno(m_link->mysql));
 
 			if (res) {
 				mysql_free_result(res);
@@ -408,14 +396,14 @@ MySQLRequestResult DBcore::QueryDatabaseMulti(const std::string &query)
 	// process each statement result
 	do {
 		uint32    row_count = 0;
-		MYSQL_RES *res      = mysql_store_result(mysql);
+		MYSQL_RES *res      = mysql_store_result(m_link->mysql);
 
 		r = MySQLRequestResult(
 			res,
-			(uint32) mysql_affected_rows(mysql),
+			(uint32) mysql_affected_rows(m_link->mysql),
 			row_count,
-			(uint32) mysql_field_count(mysql),
-			(uint32) mysql_insert_id(mysql)
+			(uint32) mysql_field_count(m_link->mysql),
+			(uint32) mysql_insert_id(m_link->mysql)
 		);
 
 		if (pieces.size() >= index) {
@@ -434,17 +422,17 @@ MySQLRequestResult DBcore::QueryDatabaseMulti(const std::string &query)
 		}
 
 		// more results? -1 = no, >0 = error, 0 = yes (keep looping)
-		if ((status = mysql_next_result(mysql)) > 0) {
-			if (mysql_errno(mysql) > 0) {
-				LogMySQLError("[{}] [{}]", mysql_errno(mysql), mysql_error(mysql));
+		if ((status = mysql_next_result(m_link->mysql)) > 0) {
+			if (mysql_errno(m_link->mysql) > 0) {
+				LogMySQLError("[{}] [{}]", mysql_errno(m_link->mysql), mysql_error(m_link->mysql));
 			}
 
 			mysql_free_result(res);
 
 			// error logging
-			std::string error_message = mysql_error(mysql);
+			std::string error_message = mysql_error(m_link->mysql);
 			r.SetErrorMessage(error_message);
-			r.SetErrorNumber(mysql_errno(mysql));
+			r.SetErrorNumber(mysql_errno(m_link->mysql));
 
 			SetMultiStatementsOff();
 
@@ -466,5 +454,5 @@ MySQLRequestResult DBcore::QueryDatabaseMulti(const std::string &query)
 
 mysql::PreparedStmt DBcore::Prepare(std::string query)
 {
-	return mysql::PreparedStmt(*mysql, std::move(query), *m_mutex);
+	return mysql::PreparedStmt(*m_link->mysql, std::move(query), *m_mutex);
 }
