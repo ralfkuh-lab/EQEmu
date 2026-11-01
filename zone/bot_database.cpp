@@ -472,7 +472,7 @@ uint8 BotDatabase::LoadOriginLevel(const uint32 character_id)
 	return c.id ? c.level : 0;
 }
 
-bool BotDatabase::LoadBot(const uint32 bot_id, Bot*& loaded_bot, Client* controller)
+bool BotDatabase::LoadBot(const uint32 bot_id, Bot*& loaded_bot, Client* controller, uint32 rez_corpse_id, uint16 rez_spell_id)
 {
 	if (!bot_id || loaded_bot) {
 		return false;
@@ -495,6 +495,7 @@ bool BotDatabase::LoadBot(const uint32 bot_id, Bot*& loaded_bot, Client* control
 	// constructed. Sharing off: nothing changes, only the origin itself controls it (Bot::Spawn compares the owner).
 	uint32 controller_id = e.owner_id;
 	uint64 origin_session = 0;
+	uint32 way_back_marker = 0;   // nS-botorigin3b: the bot-death corpse this spawn comes back from
 	uint8 verified_origin_level = 0;   // sharing on: the one read that gated the reservation is the level used below
 	if (origin_id && BotOriginState::Enabled()) {
 		// consistency is checked before anything is reserved or constructed: a linked bot needs a live controller, its
@@ -517,7 +518,7 @@ bool BotDatabase::LoadBot(const uint32 bot_id, Bot*& loaded_bot, Client* control
 			return false;
 		}
 
-		if (!Bot::AcquireLinkedBot(controller, origin_id, e.name, origin_session)) {
+		if (!Bot::AcquireLinkedBot(controller, origin_id, e.name, origin_session, rez_corpse_id, way_back_marker)) {
 			return false;
 		}
 		controller_id = controller->CharacterID();
@@ -534,16 +535,10 @@ bool BotDatabase::LoadBot(const uint32 bot_id, Bot*& loaded_bot, Client* control
 		}
 	}
 
-	// nS-botorigin3: the death rule works on the exclusive reservation only (sharing on). Read after the reservation: with
-	// it nobody else can consume the pending state. A failed read is never "not pending": the spawn is refused.
+	// nS-botorigin3b: the death model works on the exclusive reservation only (sharing on). A governed bot never takes the
+	// constructor's resurrection handling for a stored HP 0: it comes back with full HP/mana like a respawned player, and
+	// the rez effects are applied in Spawn only when this spawn is a real resurrection.
 	const bool death_governed = origin_session && RuleB(Bots, LinkedDeathRecovery);
-	bool recovery_pending = false;
-	if (death_governed && BotOriginState::RecoveryPending(database, origin_id, recovery_pending) != BotOriginState::Status::Ok) {
-		LogError("Linked bot [{}] ({}) not loaded: the recovery state of origin [{}] could not be read", e.name, bot_id, origin_id);
-		controller->Message(Chat::Red, fmt::format("{} cannot be spawned: its recovery state could not be read.", e.name).c_str());
-		BotOriginState::ReleaseBot(database, origin_id, origin_session, false);
-		return false;
-	}
 
 	auto d = Bot::CreateDefaultNPCTypeStructForBot(
 		e.name,
@@ -608,7 +603,7 @@ bool BotDatabase::LoadBot(const uint32 bot_id, Bot*& loaded_bot, Client* control
 
 	if (loaded_bot) {
 		loaded_bot->SetOriginReservation(origin_session);
-		loaded_bot->SetOriginRecovery(recovery_pending);
+		loaded_bot->SetOriginWayBack(way_back_marker, way_back_marker ? rez_spell_id : 0);
 		loaded_bot->SetSurname(e.last_name);
 		loaded_bot->SetTitle(e.title);
 		loaded_bot->SetSuffix(e.suffix);

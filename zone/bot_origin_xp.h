@@ -129,7 +129,9 @@ ComputeResult ComputeKill(const Ledger::Kill &kill, uint32_t origin_id, const Ex
 
 // Ledgers of bots that were removed (camp, zoning, death) while shares were still unbooked. The reservation stays held
 // (the origin stays locked), the ledger keeps booking from the zone loop and releases the character once it is empty.
-void AdoptOrphan(uint32_t origin_id, uint64_t session, Ledger &&ledger);
+// release (optional): how the origin row is given back once the shares are booked (default: plain ReleaseBot to idle);
+// nS-botorigin3b passes the position transfer / death booking of the bot that was removed.
+void AdoptOrphan(uint32_t origin_id, uint64_t session, Ledger &&ledger, std::function<bool(Database &)> release = {});
 void ProcessOrphans(Database &main_db);
 size_t OrphanCount();
 

@@ -468,6 +468,7 @@ namespace {
 struct Orphan {
 	uint64_t                session;
 	BotOriginXP::Ledger     ledger;
+	std::function<bool(Database &)> release;
 };
 
 std::map<uint32_t, Orphan> g_orphans;
@@ -490,10 +491,10 @@ BotOriginXP::Ledger::Hooks OrphanHooks(Database &main_db, uint32_t origin_id, ui
 
 }
 
-void BotOriginXP::AdoptOrphan(uint32_t origin_id, uint64_t session, Ledger &&ledger)
+void BotOriginXP::AdoptOrphan(uint32_t origin_id, uint64_t session, Ledger &&ledger, std::function<bool(Database &)> release)
 {
 	LogError("XP ledger of origin [{}] outlives its bot with {} unbooked share(s): the character stays reserved until they are booked", origin_id, ledger.Pending());
-	g_orphans[origin_id] = Orphan{session, std::move(ledger)};
+	g_orphans[origin_id] = Orphan{session, std::move(ledger), std::move(release)};
 }
 
 void BotOriginXP::ProcessOrphans(Database &main_db)
@@ -503,7 +504,7 @@ void BotOriginXP::ProcessOrphans(Database &main_db)
 		o.ledger.Flush(OrphanHooks(main_db, it->first, o.session));
 
 		if (o.ledger.Persisted() || o.ledger.IsOff()) {
-			if (o.ledger.Persisted() && !BotOriginState::ReleaseBot(main_db, it->first, o.session, false)) {
+			if (o.ledger.Persisted() && !(o.release ? o.release(main_db) : BotOriginState::ReleaseBot(main_db, it->first, o.session, false))) {
 				LogError("orphaned XP ledger of origin [{}]: booked, but the release of bot_origin_state failed", it->first);
 			}
 			it = g_orphans.erase(it);

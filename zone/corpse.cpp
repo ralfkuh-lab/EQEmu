@@ -17,6 +17,7 @@
 */
 #include "corpse.h"
 
+#include "common/bot_origin_state.h"
 #include "common/data_verification.h"
 #include "common/eqemu_logsys.h"
 #include "common/events/player_event_logs.h"
@@ -2304,6 +2305,59 @@ void Corpse::CheckIsOwnerOnline()
 	}
 }
 
+// nS-botorigin3b: is this the corpse of a dead linked bot (bot_origin_state.death_corpse_id)? Then the rez never goes to the
+// origin character (he is not online): the bot is spawned again at the corpse for the controller it was lent to, with the rez
+// effects, and the corpse is consumed. The controller has to be in this zone; otherwise nothing changes and the caster is told.
+// false: an ordinary player corpse, the normal rez goes on.
+bool Corpse::TryBotDeathRezz(uint16 spell_id, Mob *caster)
+{
+	BotOriginState::Death dead;
+	if (!m_corpse_db_id || BotOriginState::ReadDeath(database, m_character_id, dead) != BotOriginState::Status::Ok || dead.corpse_id != m_corpse_db_id) {
+		return false;
+	}
+
+	auto tell = [caster](const std::string &text) {
+		if (caster && caster->IsClient()) {
+			caster->Message(Chat::Red, text.c_str());
+		}
+	};
+
+	const std::string who = GetOwnerName();
+	Client *controller = entity_list.GetClientByCharID(dead.controller_id);
+	if (!controller) {
+		tell(fmt::format("{}'s bot cannot be resurrected: the player it was lent to has to be in this zone.", who));
+		return true;
+	}
+
+	uint32 bot_id = 0;
+	auto results = database.QueryDatabase(fmt::format("SELECT `bot_id` FROM `bot_origin_links` WHERE `character_id` = {}", m_character_id));
+	if (results.Success() && results.RowCount()) {
+		bot_id = Strings::ToUnsignedInt(results.begin()[0]);
+	}
+
+	if (!bot_id || entity_list.GetMobByBotID(bot_id)) {
+		tell(fmt::format("{}'s bot cannot be resurrected: no linked bot found, or it is already out.", who));
+		return true;
+	}
+
+	auto *bot = Bot::LoadBot(bot_id, controller, m_corpse_db_id, spell_id);
+	if (!bot) {
+		tell(fmt::format("{}'s bot cannot be resurrected (see the zone log, nothing changed).", who));
+		return true;
+	}
+
+	bot->SetSpawnAt(glm::vec4(m_Position.x, m_Position.y, GetFixedZ(m_Position), m_Position.w));
+	if (!bot->Spawn(controller)) {
+		tell(fmt::format("{}'s bot could not be brought back (see the zone log, nothing changed).", who));
+		safe_delete(bot);
+		return true;
+	}
+
+	LogCorpses("Bot-death corpse of character [{}] resurrected as bot [{}]", m_character_id, bot_id);   // this corpse is depopping now: no member access beyond here
+
+	return true;
+}
+
 void Corpse::CastRezz(uint16 spell_id, Mob *caster)
 {
 	LogSpells(
@@ -2351,6 +2405,11 @@ void Corpse::CastRezz(uint16 spell_id, Mob *caster)
 				c->Message(Chat::White, "Your GM flag allows you to resurrect this corpse and return experience.");
 			}
 		}
+	}
+
+	// nS-botorigin3b: the corpse a dead linked bot left is resurrected here, in this zone, without a popup: the bot comes back
+	if (BotOriginState::Enabled() && RuleB(Bots, LinkedDeathRecovery) && m_is_player_corpse && TryBotDeathRezz(spell_id, caster)) {
+		return;
 	}
 
 	auto outapp = new EQApplicationPacket(OP_RezzRequest, sizeof(Resurrect_Struct));

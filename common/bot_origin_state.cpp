@@ -2,9 +2,13 @@
 
 #include "common/database.h"
 #include "common/eqemu_logsys.h"
+#include "common/races.h"
+#include "common/repositories/character_corpses_repository.h"
+#include "common/repositories/character_data_repository.h"
 #include "common/rulesys.h"
 
 #include <fmt/format.h>
+#include <cctype>
 #include <random>
 
 namespace {
@@ -32,20 +36,20 @@ bool EnsureRow(Database& db, uint32_t character_id)
 	return Run(db, fmt::format("INSERT IGNORE INTO `bot_origin_state` (`character_id`) VALUES ({})", character_id));
 }
 
-// A refused acquire: was it the death lockout? A failed read is Unavailable, never "no lockout".
+// A refused bot acquire: was it the dead marker? A failed read is Unavailable, never "not dead".
 BotOriginState::Status RefusalReason(Database& db, uint32_t character_id, bool death_rule)
 {
 	if (!death_rule) {
 		return BotOriginState::Status::Refused;
 	}
 
-	uint32_t remaining = 0;
-	const auto status = BotOriginState::DeadRemaining(db, character_id, remaining);
+	BotOriginState::Death dead;
+	const auto status = BotOriginState::ReadDeath(db, character_id, dead);
 	if (status != BotOriginState::Status::Ok) {
 		return status;
 	}
 
-	return remaining ? BotOriginState::Status::Dead : BotOriginState::Status::Refused;
+	return dead.corpse_id ? BotOriginState::Status::Dead : BotOriginState::Status::Refused;
 }
 
 }
@@ -95,9 +99,10 @@ uint32_t BotOriginState::Controller(Database& db, uint32_t character_id)
 	return std::stoul(results.begin()[0]);
 }
 
-BotOriginState::Status BotOriginState::AcquireClient(Database& db, uint32_t character_id, bool zoning, uint64_t& session, bool death_rule)
+BotOriginState::Status BotOriginState::AcquireClient(Database& db, uint32_t character_id, bool zoning, uint64_t& session, bool death_rule, uint32_t& dead_corpse)
 {
 	session = 0;
+	dead_corpse = 0;
 	uint32_t affected = 0;
 
 	if (!EnsureRow(db, character_id)) {
@@ -122,19 +127,31 @@ BotOriginState::Status BotOriginState::AcquireClient(Database& db, uint32_t char
 		}
 	}
 
+	// the character logs in himself while his bot is dead: the marker goes with this very UPDATE (bound to the marker that was
+	// read: the corpse removal the caller does afterwards is for exactly that corpse)
+	Death dead;
+	if (death_rule && ReadDeath(db, character_id, dead) != Status::Ok) {
+		return Status::Unavailable;
+	}
+
 	session = NewSession();
 	if (!Run(db, fmt::format(
-		"UPDATE `bot_origin_state` SET `mode` = 'client', `controller_id` = {0}, `session_id` = {1}, `holder_id` = 0, `handoff_ready` = 1 "
-		"WHERE `character_id` = {0} AND `mode` IN ('idle', 'client'){2}",
-		character_id, session, death_rule ? " AND `dead_until` <= UNIX_TIMESTAMP()" : ""
+		"UPDATE `bot_origin_state` SET `mode` = 'client', `controller_id` = {0}, `session_id` = {1}, `holder_id` = 0, `handoff_ready` = 1{2} "
+		"WHERE `character_id` = {0} AND `mode` IN ('idle', 'client'){3}",
+		character_id, session,
+		death_rule ? ", `death_corpse_id` = 0, `death_controller_id` = 0" : "",
+		death_rule ? fmt::format(" AND `death_corpse_id` = {}", dead.corpse_id) : ""
 	), &affected)) {
+		session = 0;
 		return Status::Unavailable;
 	}
 
 	if (affected != 1) {
 		session = 0;
-		return RefusalReason(db, character_id, death_rule);
+		return Status::Refused;
 	}
+
+	dead_corpse = dead.corpse_id;
 
 	return Status::Ok;
 }
@@ -174,21 +191,46 @@ bool BotOriginState::ReleaseClient(Database& db, uint32_t character_id, uint64_t
 	), &affected) && affected == 1;
 }
 
-BotOriginState::Status BotOriginState::AcquireBot(Database& db, uint32_t origin_id, uint32_t controller_id, uint64_t& session, bool death_rule)
+BotOriginState::Status BotOriginState::AcquireBot(Database& db, uint32_t origin_id, uint32_t controller_id, uint64_t& session, bool death_rule,
+	DeathAllow allow, uint32_t corpse_id, uint32_t& marker)
 {
 	session = 0;
+	marker = 0;
 	uint32_t affected = 0;
 
 	if (!EnsureRow(db, origin_id)) {
 		return Status::Unavailable;
 	}
 
+	// which marker may this spawn pass? None: only a living bot. Corpse: exactly the corpse of the rez, lent to this controller.
+	// Spot: whatever marker the row has now (bind zone / Soulbinder zone). The UPDATE below is bound to that marker.
+	std::string death_cond;
+	if (death_rule) {
+		Death dead;
+		const auto read = ReadDeath(db, origin_id, dead);
+		if (read != Status::Ok) {
+			return read;
+		}
+
+		if (dead.corpse_id) {
+			const bool passes = (allow == DeathAllow::Spot) ||
+				(allow == DeathAllow::Corpse && dead.corpse_id == corpse_id && dead.controller_id == controller_id);
+			if (!passes) {
+				return Status::Dead;
+			}
+		}
+
+		marker = dead.corpse_id;
+		death_cond = fmt::format(" AND `death_corpse_id` = {}", dead.corpse_id);
+	}
+
 	const uint64_t fresh = NewSession();
 	if (!Run(db, fmt::format(
 		"UPDATE `bot_origin_state` SET `mode` = 'bot', `controller_id` = {}, `session_id` = {}, `holder_id` = {}, `handoff_ready` = 0 "
 		"WHERE `character_id` = {} AND `mode` = 'idle'{}",
-		controller_id, fresh, HolderId(), origin_id, death_rule ? " AND `dead_until` <= UNIX_TIMESTAMP()" : ""
+		controller_id, fresh, HolderId(), origin_id, death_cond
 	), &affected)) {
+		marker = 0;
 		return Status::Unavailable;
 	}
 
@@ -196,6 +238,8 @@ BotOriginState::Status BotOriginState::AcquireBot(Database& db, uint32_t origin_
 		session = fresh;
 		return Status::Ok;
 	}
+
+	marker = 0;
 
 	// not idle: the only other way in is a zoning handoff of the same controller; the takeover gets a fresh session
 	if (!Run(db, fmt::format(
@@ -215,21 +259,36 @@ BotOriginState::Status BotOriginState::AcquireBot(Database& db, uint32_t origin_
 	return Status::Ok;
 }
 
-bool BotOriginState::ReleaseBot(Database& db, uint32_t origin_id, uint64_t session, bool handoff)
+bool BotOriginState::ReleaseBot(Database& db, uint32_t origin_id, uint64_t session, bool handoff, const Spot* spot, const Death* dead)
 {
 	if (!session) {
 		return false;
 	}
 
 	uint32_t affected = 0;
-	const std::string set = handoff ?
-		"`holder_id` = 0, `handoff_ready` = 1" :
-		"`mode` = 'idle', `controller_id` = 0, `session_id` = 0, `holder_id` = 0, `handoff_ready` = 0";
+	std::string set = handoff ?
+		"s.`holder_id` = 0, s.`handoff_ready` = 1" :
+		"s.`mode` = 'idle', s.`controller_id` = 0, s.`session_id` = 0, s.`holder_id` = 0, s.`handoff_ready` = 0";
 
+	if (dead && dead->corpse_id) {
+		set += fmt::format(", s.`death_corpse_id` = {}, s.`death_controller_id` = {}", dead->corpse_id, dead->controller_id);
+	}
+
+	std::string from = "`bot_origin_state` s";
+	if (spot && spot->valid) {
+		// one multi-table UPDATE: the release and the origin's new position happen together or not at all
+		from += " JOIN `character_data` c ON c.`id` = s.`character_id`";
+		set += fmt::format(
+			", c.`zone_id` = {}, c.`zone_instance` = {}, c.`x` = {}, c.`y` = {}, c.`z` = {}, c.`heading` = {}",
+			spot->zone_id, spot->instance_id, spot->x, spot->y, spot->z, spot->heading
+		);
+	}
+
+	// rows found/changed: 1 for the state row alone, up to 2 with the join (CLIENT_FOUND_ROWS); no match = 0
 	return Run(db, fmt::format(
-		"UPDATE `bot_origin_state` SET {} WHERE `character_id` = {} AND `mode` = 'bot' AND `session_id` = {} AND `holder_id` = {}",
-		set, origin_id, session, HolderId()
-	), &affected) && affected == 1;
+		"UPDATE {} SET {} WHERE s.`character_id` = {} AND s.`mode` = 'bot' AND s.`session_id` = {} AND s.`holder_id` = {}",
+		from, set, origin_id, session, HolderId()
+	), &affected) && affected >= 1;
 }
 
 void BotOriginState::CancelHandoffs(Database& db, uint32_t controller_id)
@@ -241,65 +300,149 @@ void BotOriginState::CancelHandoffs(Database& db, uint32_t controller_id)
 	));
 }
 
-bool BotOriginState::BookDeath(Database& db, uint32_t origin_id, uint64_t session, uint32_t lockout_seconds)
+bool BotOriginState::ConsumeDeath(Database& db, uint32_t origin_id, uint64_t session, uint32_t corpse_id)
 {
-	if (!session) {
+	if (!session || !corpse_id) {
 		return false;
 	}
 
 	uint32_t affected = 0;
 
 	return Run(db, fmt::format(
-		"UPDATE `bot_origin_state` SET `dead_until` = UNIX_TIMESTAMP() + {}, `recovery_pending` = 1 "
-		"WHERE `character_id` = {} AND `mode` = 'bot' AND `session_id` = {} AND `holder_id` = {}",
-		lockout_seconds, origin_id, session, HolderId()
+		"UPDATE `bot_origin_state` SET `death_corpse_id` = 0, `death_controller_id` = 0 "
+		"WHERE `character_id` = {} AND `mode` = 'bot' AND `session_id` = {} AND `holder_id` = {} AND `death_corpse_id` = {}",
+		origin_id, session, HolderId(), corpse_id
 	), &affected) && affected == 1;
 }
 
-BotOriginState::Status BotOriginState::DeadRemaining(Database& db, uint32_t origin_id, uint32_t& remaining)
+BotOriginState::Status BotOriginState::ReadDeath(Database& db, uint32_t origin_id, Death& dead)
 {
-	remaining = 0;
+	dead = Death{};
 	auto results = db.QueryDatabase(fmt::format(
-		"SELECT IF(`dead_until` > UNIX_TIMESTAMP(), `dead_until` - UNIX_TIMESTAMP(), 0) FROM `bot_origin_state` WHERE `character_id` = {}",
-		origin_id
+		"SELECT `death_corpse_id`, `death_controller_id` FROM `bot_origin_state` WHERE `character_id` = {}", origin_id
 	));
 	if (!results.Success()) {
 		return Status::Unavailable;
 	}
 
 	if (results.RowCount()) {
-		remaining = std::stoul(results.begin()[0]);
+		auto row = results.begin();
+		dead.corpse_id = std::stoul(row[0]);
+		dead.controller_id = std::stoul(row[1]);
 	}
 
 	return Status::Ok;
 }
 
-BotOriginState::Status BotOriginState::RecoveryPending(Database& db, uint32_t origin_id, bool& pending)
+BotOriginState::Status BotOriginState::BindSpot(Database& db, uint32_t character_id, Spot& spot)
 {
-	pending = false;
+	spot = Spot{};
 	auto results = db.QueryDatabase(fmt::format(
-		"SELECT `recovery_pending` FROM `bot_origin_state` WHERE `character_id` = {}", origin_id
+		"SELECT `zone_id`, `instance_id`, `x`, `y`, `z`, `heading` FROM `character_bind` WHERE `id` = {} AND `slot` = 0", character_id
 	));
 	if (!results.Success()) {
 		return Status::Unavailable;
 	}
 
-	pending = results.RowCount() && std::stoul(results.begin()[0]) != 0;
+	if (results.RowCount()) {
+		auto row = results.begin();
+		spot.valid = true;
+		spot.zone_id = std::stoul(row[0]);
+		spot.instance_id = std::stoul(row[1]);
+		spot.x = std::stof(row[2]);
+		spot.y = std::stof(row[3]);
+		spot.z = std::stof(row[4]);
+		spot.heading = std::stof(row[5]);
+	}
 
 	return Status::Ok;
 }
 
-bool BotOriginState::ClearRecovery(Database& db, uint32_t origin_id, uint64_t session, bool as_bot)
+BotOriginState::Status BotOriginState::CreateDeathCorpse(Database& db, uint32_t origin_id, const Spot& spot, uint32_t& corpse_id)
 {
-	if (!session) {
-		return false;
+	corpse_id = 0;
+	const auto c = CharacterDataRepository::FindOne(db, origin_id);
+	if (!c.id) {
+		return Status::Refused;
 	}
 
-	uint32_t affected = 0;
+	auto e = CharacterCorpsesRepository::NewEntity();
+	e.charid        = origin_id;
+	e.charname      = c.name;
+	e.zone_id       = spot.zone_id;
+	e.instance_id   = spot.instance_id;
+	e.x             = spot.x;
+	e.y             = spot.y;
+	e.z             = spot.z;
+	e.heading       = spot.heading;
+	e.time_of_death = std::time(nullptr);
+	e.size          = static_cast<uint32_t>(GetRaceGenderDefaultHeight(c.race, c.gender));
+	e.level         = c.level;
+	e.race          = c.race;
+	e.gender        = c.gender;
+	e.class_        = c.class_;
+	e.deity         = c.deity;
+	e.texture       = 0xFF;
+	e.helm_texture  = 0xFF;
+	e.hair_color    = c.hair_color;
+	e.beard_color   = c.beard_color;
+	e.eye_color_1   = c.eye_color_1;
+	e.eye_color_2   = c.eye_color_2;
+	e.hair_style    = c.hair_style;
+	e.face          = c.face;
+	e.beard         = c.beard;
+	e.drakkin_heritage = c.drakkin_heritage;
+	e.drakkin_tattoo   = c.drakkin_tattoo;
+	e.drakkin_details  = c.drakkin_details;
+	e.killed_by     = 0;
+	e.rezzable      = 1;
+	e.rez_time      = RuleI(Character, CorpseResTime);   // the standard window; it only runs while the origin is online, which he is not while his bot is out
 
-	return Run(db, fmt::format(
-		"UPDATE `bot_origin_state` SET `recovery_pending` = 0 "
-		"WHERE `character_id` = {} AND `mode` = '{}' AND `session_id` = {} AND `holder_id` = {} AND `recovery_pending` = 1",
-		origin_id, as_bot ? "bot" : "client", session, HolderId()
-	), &affected) && affected == 1;
+	e = CharacterCorpsesRepository::InsertOne(db, e);
+	corpse_id = e.id;
+
+	return corpse_id ? Status::Ok : Status::Unavailable;
+}
+
+bool BotOriginState::DeleteDeathCorpse(Database& db, uint32_t corpse_id)
+{
+	return corpse_id && Run(db, fmt::format("DELETE FROM `character_corpses` WHERE `id` = {}", corpse_id));
+}
+
+const std::set<std::string>& BotOriginState::SoulbinderZones(Database& db)
+{
+	static std::set<std::string> zones;
+	static bool loaded = false;
+
+	if (!loaded) {
+		auto results = db.QueryDatabase(
+			"SELECT DISTINCT LOWER(s2.`zone`) FROM `spawn2` s2 "
+			"JOIN `spawnentry` se ON se.`spawngroupID` = s2.`spawngroupID` "
+			"JOIN `npc_types` n ON n.`id` = se.`npcID` WHERE n.`name` LIKE 'Soulbinder%'"
+		);
+		if (results.Success()) {
+			for (auto row : results) {
+				zones.insert(row[0]);
+			}
+
+			loaded = !zones.empty();   // an empty result is a failure too: retried at the next spawn, never cached as "no cities"
+		}
+	}
+
+	return zones;
+}
+
+bool BotOriginState::SpawnSpotAllowed(Database& db, uint32_t origin_id, uint32_t zone_id, const std::string& zone_short_name)
+{
+	Spot bind;
+	if (BindSpot(db, origin_id, bind) == Status::Ok && bind.valid && bind.zone_id == zone_id) {
+		return true;
+	}
+
+	std::string lower = zone_short_name;
+	for (auto& c : lower) {
+		c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+	}
+
+	return SoulbinderZones(db).count(lower) > 0;
 }

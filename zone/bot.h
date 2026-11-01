@@ -17,6 +17,7 @@
 */
 #pragma once
 
+#include "common/bot_origin_state.h"
 #include "common/misc_functions.h"
 #include "common/zone_store.h"
 #include "zone/bot_origin_xp.h"
@@ -440,7 +441,7 @@ public:
 	uint32 GetOriginCharacterID() const { return m_origin_character_id; }
 	uint8 GetOriginLevel();
 	static uint8 ResolveOriginLevel(uint32 origin_character_id);
-	static bool AcquireLinkedBot(Client* controller, uint32 origin_character_id, const std::string& bot_name, uint64& session);
+	static bool AcquireLinkedBot(Client* controller, uint32 origin_character_id, const std::string& bot_name, uint64& session, uint32 rez_corpse_id, uint32& marker);
 	bool OriginAllowsSpell(uint16 spell_id) const;
 	// nS-botorigin5: the kill XP of this linked bot goes to its origin character (rule Bots:LinkedBotXP)
 	bool CanReceiveOriginXP() const;
@@ -734,7 +735,8 @@ public:
 	inline EQ::InventoryProfile& GetInv() override { return m_inv; }
 
 	// Static Class Methods
-	static Bot* LoadBot(uint32 botID, Client* controller);
+	// rez_corpse_id / rez_spell_id: nS-botorigin3b, the spawn is the way back of a normal resurrection of that bot-death corpse
+	static Bot* LoadBot(uint32 botID, Client* controller, uint32 rez_corpse_id = 0, uint16 rez_spell_id = 0);
 	static uint32 SpawnedBotCount(const uint32 owner_id, uint8 class_id = Class::None);
 	static void LevelBotWithClient(Client* client, uint8 level, bool sendlvlapp);
 
@@ -821,8 +823,13 @@ public:
 	// zones, Death = nS-botorigin3 death rule); Death wins over a handoff that was set earlier
 	void SetOriginHandoff() { if (m_origin_release != OriginRelease::Death && m_origin_release != OriginRelease::Hold) { m_origin_release = m_origin_session ? OriginRelease::Handoff : OriginRelease::Free; } }
 	void SetOriginDeath(bool booked) { m_origin_release = booked ? OriginRelease::Death : OriginRelease::Hold; }
-	void SetOriginRecovery(bool pending) { m_origin_recovery = pending; }
+	// nS-botorigin3b: the spawn passes one of the ways back from "bot dead" (marker = the bot-death corpse): consumed in Spawn
+	void SetOriginWayBack(uint32 marker, uint16 rez_spell_id) { m_origin_marker = marker; m_origin_rez_spell = rez_spell_id; }
+	void SetSpawnAt(const glm::vec4& position) { m_spawn_at = position; m_spawn_at_set = true; }   // nS-botorigin3b: spawn here, not at the controller
 	bool ApplyDeathResources();
+	bool ApplyRezEffects(uint16 spell_id);   // what Client::OPRezzAnswer does for a player, with the bot rules
+	// the bot-death corpse is gone (deleted row, every zone's copy); also used by the rez path
+	static void RemoveDeathCorpse(uint32 corpse_id);
 	// Give the character back (or leave it claimable for the next zone). Only with a successful final save; otherwise
 	// the row stays locked (recovery SQL, stack down) and the failure is logged.
 	void ReleaseOriginReservation(bool final_save_ok);
@@ -1189,7 +1196,12 @@ private:
 	bool m_origin_spawned = false;
 	enum class OriginRelease { Free, Handoff, Death, Hold };   // Death: booked, release as idle; Hold: the booking failed, the row stays locked
 	OriginRelease m_origin_release = OriginRelease::Free;
-	bool m_origin_recovery = false;   // recovery_pending was set when this bot was loaded: resources are applied at Spawn
+	glm::vec4 m_spawn_at;
+	bool m_spawn_at_set = false;
+	uint32 m_origin_marker = 0;       // nS-botorigin3b: "bot dead" marker (corpse id) this spawn is the way back from
+	uint16 m_origin_rez_spell = 0;    // ... and the rez spell if the way back is a resurrection
+	uint32 m_origin_death_corpse = 0; // the corpse this bot left when it died (created before the release)
+	BotOriginState::Spot m_origin_bind;   // where the dead origin stands: its bind point
 	uint32 m_origin_character_id = 0;
 	BotOriginXP::Ledger::Hooks OriginXPHooks();
 	bool RebuildToOriginLevel(uint8 target);

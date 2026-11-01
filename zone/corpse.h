@@ -121,6 +121,7 @@ public:
 	bool IsBecomeNPCCorpse() const { return m_become_npc; }
 	virtual void DepopNPCCorpse();
 	virtual void DepopPlayerCorpse();
+	bool TryBotDeathRezz(uint16 spell_id, Mob *caster);   // nS-botorigin3b
 	bool Process();
 	bool Save();
 

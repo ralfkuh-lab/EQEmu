@@ -965,7 +965,8 @@ bool Client::HandleEnterWorldPacket(const EQApplicationPacket *app) {
 	// Sharing off: nothing here, no database access (package 1 behaviour).
 	if (BotOriginState::Enabled()) {
 		m_origin_session = 0;
-		const auto status = BotOriginState::AcquireClient(database, charid, is_player_zoning, m_origin_session, RuleB(Bots, LinkedDeathRecovery));
+		uint32 dead_corpse = 0;
+		const auto status = BotOriginState::AcquireClient(database, charid, is_player_zoning, m_origin_session, RuleB(Bots, LinkedDeathRecovery), dead_corpse);
 		if (status == BotOriginState::Status::Refused) {
 			const auto controller_id = BotOriginState::Controller(database, charid);
 			LogInfo(
@@ -982,16 +983,29 @@ bool Client::HandleEnterWorldPacket(const EQApplicationPacket *app) {
 			eqs->Close();
 			return true;
 		}
-		if (status == BotOriginState::Status::Dead) {
-			// nS-botorigin3: decided inside the acquire itself; the origin of a dead linked bot stays out until dead_until
-			LogInfo("Character [{}] is refused: its linked bot died, the character is still recovering", char_name);
-			eqs->Close();
-			return true;
-		}
 		if (status != BotOriginState::Status::Ok) {
 			LogError("Character [{}] is refused: bot_origin_state is not available while Bots:LinkedBotSharing is on", char_name);
 			eqs->Close();
 			return true;
+		}
+
+		// nS-botorigin3b: the character logs in while his linked bot is dead (not rezzed): the "bot dead" marker went with the
+		// acquire, so does the bot-death corpse (row and every zone's copy). He stands at his bind point (character_data was
+		// set there when the bot died); the rez effects belong to a real rez only.
+		if (dead_corpse) {
+			if (!BotOriginState::DeleteDeathCorpse(database, dead_corpse)) {
+				LogError("Character [{}]: the bot-death corpse [{}] could not be deleted", char_name, dead_corpse);
+			}
+
+			auto pack = new ServerPacket(ServerOP_DepopPlayerCorpse, sizeof(ServerDepopPlayerCorpse_Struct));
+			auto d = (ServerDepopPlayerCorpse_Struct*) pack->pBuffer;
+			d->DBID       = dead_corpse;
+			d->ZoneID     = 0;   // no zone matches: every zone removes its copy
+			d->InstanceID = 0;
+			ZSList::Instance()->SendPacket(pack);
+			safe_delete(pack);
+
+			LogInfo("Character [{}] logs in with a dead linked bot: bot-death corpse [{}] removed", char_name, dead_corpse);
 		}
 	}
 
