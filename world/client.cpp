@@ -998,22 +998,30 @@ bool Client::HandleEnterWorldPacket(const EQApplicationPacket *app) {
 		}
 
 		// nS-botorigin3b: a linked bot may have been released (position transfer / death at the bind point) between the profile
-		// read above and the acquire: the destination is decided from the position as it is now, while the client reservation
-		// is held, so zone and coordinates always come from the same write. ReturnHome / Tutorial win as before.
+		// read above and the acquire. Under the held client reservation the position is read AGAIN as a mandatory step (no read, no
+		// entry: the row stays 'client' and the next login replaces it), and the destination is derived from that confirmed position,
+		// with the ReturnHome / Tutorial decisions applied again every time -- not only when the position differs from the first read.
 		if (!is_player_zoning && RuleB(Bots, LinkedDeathRecovery)) {
-			const auto fresh = CharacterDataRepository::FindOne(database, charid);
-			if (fresh.id && (fresh.zone_id != e.zone_id || fresh.zone_instance != e.zone_instance)) {
-				LogInfo("Character [{}]: position changed during the login ({}/{} -> {}/{}), destination re-read", char_name, e.zone_id, e.zone_instance, fresh.zone_id, fresh.zone_instance);
-				zone_id     = fresh.zone_id;
-				instance_id = fresh.zone_instance;
-				if (origin_go_home) {
-					zone_id = database.MoveCharacterToBind(charid, 4);
-				} else if (origin_go_tutorial) {
-					zone_id = RuleI(World, TutorialZoneID);
-					database.MoveCharacterToZone(charid, zone_id);
-				}
-				validate_target();
+			BotOriginState::Spot confirmed;
+			if (BotOriginState::ReadPosition(database, charid, confirmed) != BotOriginState::Status::Ok) {
+				LogError("Character [{}] is refused: the position could not be re-read under the client reservation", char_name);
+				eqs->Close();
+				return true;
 			}
+
+			const uint32 bind_zone = origin_go_home ? database.MoveCharacterToBind(charid, 4) : 0;
+			if (origin_go_tutorial) {
+				database.MoveCharacterToZone(charid, RuleI(World, TutorialZoneID));
+			}
+
+			const auto target = BotOriginState::LoginTargetFromPosition(confirmed, origin_go_home, bind_zone, origin_go_tutorial, RuleI(World, TutorialZoneID));
+			if (target.zone_id != zone_id || target.instance_id != instance_id) {
+				LogInfo("Character [{}]: destination re-derived from the confirmed position ({}/{} -> {}/{})", char_name, zone_id, instance_id, target.zone_id, target.instance_id);
+			}
+
+			zone_id     = target.zone_id;
+			instance_id = target.instance_id;
+			validate_target();
 		}
 
 		// nS-botorigin3b: the character logs in while his linked bot is dead (not rezzed): the "bot dead" marker went with the

@@ -49,6 +49,11 @@ struct Death {
 
 enum class DeathAllow { None, Corpse, Spot };
 
+// nS-botorigin3b: a private connection for the few multi-statement transactions of this namespace (the shared main connection
+// could interleave other statements into a transaction). Replaced, never reopened in place. UseTxConnection: tests.
+Database* TxConnection();
+void UseTxConnection(Database* db);
+
 // A place in the world for character_data (zone_id, zone_instance, x, y, z, heading).
 struct Spot {
 	bool valid = false;
@@ -104,8 +109,20 @@ void CancelHandoffs(Database& db, uint32_t controller_id);
 // The bot that holds the row has spawned after one of the ways back: the marker goes (only this session/holder, only exactly
 // this corpse). false = not confirmed, the bot must not go out.
 bool ConsumeDeath(Database& db, uint32_t origin_id, uint64_t session, uint32_t corpse_id);
+// The bot returns: ONE transaction (state row first) consumes the marker AND deletes the corpse row. Any failure rolls back, the
+// dead (and rezzable) state is then exactly as before. `tx` is a private connection (TxConnection()).
+bool ConsumeDeathWithCorpse(Database& tx, uint32_t origin_id, uint64_t session, uint32_t corpse_id);
 // The marker of a character (Unavailable on a database error: never "not dead").
 Status ReadDeath(Database& db, uint32_t origin_id, Death& dead);
+
+// The origin's current character_data position, read while the caller holds the client reservation (nothing else writes it
+// then). Ok / Refused (no row) / Unavailable (database error); two attempts. Test hook: g_position_read_faults.
+Status ReadPosition(Database& db, uint32_t character_id, Spot& spot);
+extern int g_position_read_faults;   // tests: the next N reads fail
+// The login destination from the CONFIRMED position: ReturnHome / Tutorial decisions that were authorised earlier always apply
+// again, whatever the position says (the bind zone is passed in, the instance stays the profile's).
+struct LoginTarget { uint32_t zone_id = 0; uint32_t instance_id = 0; };
+LoginTarget LoginTargetFromPosition(const Spot& confirmed, bool go_home, uint32_t bind_zone, bool go_tutorial, uint32_t tutorial_zone);
 
 // The origin's bind point (character_bind slot 0). valid = false when it has none.
 Status BindSpot(Database& db, uint32_t character_id, Spot& spot);
@@ -117,7 +134,8 @@ bool DeleteDeathCorpse(Database& db, uint32_t corpse_id);
 // UseResurrectionSickness rule. -1 = left as it is. fade: buffs fade if Spells:BuffsFadeOnDeath. sickness: cast the rez sickness.
 //   rez-effects spell (description 82 with the sickness rule on, or 39067): 20 % HP, no mana, fade, sickness
 //   Divine Resurrection: fade, everything restored
-//   any other rez spell: sickness rule on: fade, sickness only if the target had it; off: 5 % HP/mana/endurance
+//   any other rez spell: 5 % HP/mana/endurance in BOTH rule states (those three assignments sit outside the rule branch in the
+//                         client); sickness rule on additionally: fade, and the sickness again only if the target had it
 struct RezOutcome {
 	int hp_pct = -1, mana_pct = -1, end_pct = -1;
 	bool fade = false;

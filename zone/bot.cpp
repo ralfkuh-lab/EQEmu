@@ -1448,7 +1448,16 @@ bool Bot::PartyInCombat(Client* controller)
 	}
 
 	if (auto* r = controller->GetRaid()) {
-		return r->IsEngaged();
+		if (r->IsEngaged()) {
+			return true;
+		}
+
+		// Raid::IsEngaged skips bots on purpose; the loaded raid bots count here (resolved by name, as P5 does)
+		for (const auto& m : r->GetMembers()) {
+			if (m.is_bot && engaged(entity_list.GetBotByBotName(m.member_name))) {
+				return true;
+			}
+		}
 	}
 
 	return false;
@@ -4216,12 +4225,12 @@ bool Bot::Spawn(Client* botCharacterOwner) {
 		}
 
 		const bool saved = Save();
-		// the corpse row goes before the marker: a failure in between leaves a dead bot without a corpse (bind/Soulbinder way back
-		// remains), never a living bot with a marker-less corpse that returns after a restart
-		if (m_origin_marker) {
-			way_back = way_back && saved &&
-				BotOriginState::DeleteDeathCorpse(database, m_origin_marker) &&
-				BotOriginState::ConsumeDeath(database, m_origin_character_id, m_origin_session, m_origin_marker);
+			if (m_origin_marker) {
+			// marker consume + corpse row delete in ONE transaction on a private connection: a failure leaves the dead, rezzable
+			// state exactly as it was (the local corpse entity is only depopped below, after this succeeded)
+			auto* tx = BotOriginState::TxConnection();
+			way_back = way_back && saved && tx &&
+				BotOriginState::ConsumeDeathWithCorpse(*tx, m_origin_character_id, m_origin_session, m_origin_marker);
 		}
 
 		if (m_origin_marker && !way_back) {

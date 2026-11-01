@@ -1,6 +1,7 @@
 #include "common/bot_origin_state.h"
 
 #include "common/database.h"
+#include "common/eqemu_config.h"
 #include "common/eqemu_logsys.h"
 #include "common/races.h"
 #include "common/repositories/character_corpses_repository.h"
@@ -9,9 +10,12 @@
 
 #include <fmt/format.h>
 #include <cctype>
+#include <memory>
 #include <random>
 
 namespace {
+
+bool Tx(Database& db, const std::string& q, uint32_t* affected = nullptr);
 
 // 1146 = table missing (migration not applied yet): quiet, the callers have a rule for it
 bool Run(Database& db, const std::string& query, uint32_t* affected = nullptr)
@@ -134,17 +138,38 @@ BotOriginState::Status BotOriginState::AcquireClient(Database& db, uint32_t char
 		return Status::Unavailable;
 	}
 
-	// the corpse goes FIRST, guarded by the marker it belongs to: if this fails the login is refused, and if the UPDATE below is
-	// lost to a racing bot spawn, or the process dies in between, the worst case is a dead bot whose corpse is gone (it still has
-	// the bind/Soulbinder way back) -- never a marker-less leftover corpse that comes back after a restart as an ordinary one
-	if (death_rule && dead.corpse_id && !Run(db, fmt::format(
-		"DELETE c FROM `character_corpses` c JOIN `bot_origin_state` s ON s.`death_corpse_id` = c.`id` "
-		"WHERE c.`id` = {} AND s.`character_id` = {} AND s.`mode` = 'idle'", dead.corpse_id, character_id
-	))) {
-		return Status::Unavailable;
+	session = NewSession();
+
+	// "bot dead": the corpse row and the marker go in ONE transaction (state row locked first); any failure rolls back, the dead
+	// (rezzable) state stays exactly as it was and the login is refused
+	if (death_rule && dead.corpse_id) {
+		auto* tx = TxConnection();
+		uint32_t n = 0;
+		bool ok = tx && Tx(*tx, "START TRANSACTION");
+		if (ok) {
+			auto locked = tx->QueryDatabase(fmt::format("SELECT `mode`, `death_corpse_id` FROM `bot_origin_state` WHERE `character_id` = {} FOR UPDATE", character_id), false);
+			ok = locked.Success() && locked.RowCount();
+			const bool free_row = ok && (std::string(locked.begin()[0]) == "idle" || std::string(locked.begin()[0]) == "client") && std::stoul(locked.begin()[1]) == dead.corpse_id;
+			ok = ok && Tx(*tx, fmt::format("DELETE FROM `character_corpses` WHERE `id` = {}", dead.corpse_id)) &&
+				Tx(*tx, fmt::format(
+					"UPDATE `bot_origin_state` SET `mode` = 'client', `controller_id` = {0}, `session_id` = {1}, `holder_id` = 0, `handoff_ready` = 1, "
+					"`death_corpse_id` = 0, `death_controller_id` = 0 WHERE `character_id` = {0} AND `mode` IN ('idle', 'client') AND `death_corpse_id` = {2}",
+					character_id, session, dead.corpse_id), &n) && free_row && n == 1 && Tx(*tx, "COMMIT");
+		}
+
+		if (!ok) {
+			if (tx) {
+				Tx(*tx, "ROLLBACK");
+			}
+			session = 0;
+			return Status::Unavailable;
+		}
+
+		dead_corpse = dead.corpse_id;
+
+		return Status::Ok;
 	}
 
-	session = NewSession();
 	if (!Run(db, fmt::format(
 		"UPDATE `bot_origin_state` SET `mode` = 'client', `controller_id` = {0}, `session_id` = {1}, `holder_id` = 0, `handoff_ready` = 1{2} "
 		"WHERE `character_id` = {0} AND `mode` IN ('idle', 'client'){3}",
@@ -470,11 +495,13 @@ BotOriginState::RezOutcome BotOriginState::DecideRezEffects(bool use_sickness_ru
 	} else if (divine_rez) {
 		o.hp_pct = o.mana_pct = o.end_pct = 100;
 		o.fade = true;
-	} else if (use_sickness_rule) {
-		o.fade = true;
-		o.sickness = had_sickness;
 	} else {
+		// any other rez: the three 5 percent assignments are outside the sickness-rule branch in the client
 		o.hp_pct = o.mana_pct = o.end_pct = 5;
+		if (use_sickness_rule) {
+			o.fade = true;
+			o.sickness = had_sickness;
+		}
 	}
 
 	return o;
@@ -507,4 +534,123 @@ const std::set<std::string>& BotOriginState::TeleportZones(Database& db)
 	}
 
 	return zones;
+}
+
+namespace {
+Database* g_forced_tx = nullptr;
+
+bool Tx(Database& db, const std::string& q, uint32_t* affected)
+{
+	auto r = db.QueryDatabase(q, false);   // retry off: a transaction is never silently continued on a new connection
+	if (!r.Success()) {
+		LogError("bot_origin_state tx: [{}] failed (error {}: {})", q, r.ErrorNumber(), r.ErrorMessage());
+		return false;
+	}
+
+	if (affected) {
+		*affected = r.RowsAffected();
+	}
+
+	return true;
+}
+}
+
+void BotOriginState::UseTxConnection(Database* db)
+{
+	g_forced_tx = db;
+}
+
+Database* BotOriginState::TxConnection()
+{
+	if (g_forced_tx) {
+		return g_forced_tx;
+	}
+
+	static std::unique_ptr<Database> db;
+	if (db && db->GetStatus() == DBcore::Connected) {
+		return db.get();
+	}
+
+	db = std::make_unique<Database>();
+	const auto* c = EQEmuConfig::get();
+	if (!c || !db->Connect(c->DatabaseHost, c->DatabaseUsername, c->DatabasePassword, c->DatabaseDB, c->DatabasePort, "bot origin state tx")) {
+		db.reset();
+		return nullptr;
+	}
+
+	return db.get();
+}
+
+bool BotOriginState::ConsumeDeathWithCorpse(Database& tx, uint32_t origin_id, uint64_t session, uint32_t corpse_id)
+{
+	if (!session || !corpse_id) {
+		return false;
+	}
+
+	uint32_t affected = 0;
+	if (!Tx(tx, "START TRANSACTION")) {
+		return false;
+	}
+
+	// state row first (the UPDATE takes its lock), then the corpse
+	if (!Tx(tx, fmt::format(
+			"UPDATE `bot_origin_state` SET `death_corpse_id` = 0, `death_controller_id` = 0 "
+			"WHERE `character_id` = {} AND `mode` = 'bot' AND `session_id` = {} AND `holder_id` = {} AND `death_corpse_id` = {}",
+			origin_id, session, HolderId(), corpse_id), &affected) || affected != 1 ||
+		!Tx(tx, fmt::format("DELETE FROM `character_corpses` WHERE `id` = {}", corpse_id)) ||
+		!Tx(tx, "COMMIT")) {
+		Tx(tx, "ROLLBACK");
+		return false;
+	}
+
+	return true;
+}
+
+int BotOriginState::g_position_read_faults = 0;
+
+BotOriginState::Status BotOriginState::ReadPosition(Database& db, uint32_t character_id, Spot& spot)
+{
+	spot = Spot{};
+	for (int attempt = 0; attempt < 2; attempt++) {
+		if (g_position_read_faults > 0) {
+			g_position_read_faults--;
+			continue;
+		}
+
+		auto results = db.QueryDatabase(fmt::format(
+			"SELECT `zone_id`, `zone_instance`, `x`, `y`, `z`, `heading` FROM `character_data` WHERE `id` = {}", character_id
+		));
+		if (!results.Success()) {
+			continue;
+		}
+
+		if (!results.RowCount()) {
+			return Status::Refused;
+		}
+
+		auto row = results.begin();
+		spot.valid = true;
+		spot.zone_id = std::stoul(row[0]);
+		spot.instance_id = std::stoul(row[1]);
+		spot.x = std::stof(row[2]);
+		spot.y = std::stof(row[3]);
+		spot.z = std::stof(row[4]);
+		spot.heading = std::stof(row[5]);
+
+		return Status::Ok;
+	}
+
+	return Status::Unavailable;
+}
+
+BotOriginState::LoginTarget BotOriginState::LoginTargetFromPosition(const Spot& confirmed, bool go_home, uint32_t bind_zone, bool go_tutorial, uint32_t tutorial_zone)
+{
+	LoginTarget t{confirmed.zone_id, confirmed.instance_id};
+	if (go_home) {
+		t.zone_id = bind_zone;
+	} else if (go_tutorial) {
+		t.zone_id = tutorial_zone;
+	}
+
+	return t;
 }
