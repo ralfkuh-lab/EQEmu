@@ -18,6 +18,7 @@
 #include "bot.h"
 
 #include "common/bot_origin_state.h"
+#include "common/botorigin_test_hooks.h"
 #include "zone/bot_origin_xp.h"
 #include "common/data_verification.h"
 #include "common/repositories/bot_inventories_repository.h"
@@ -1894,6 +1895,7 @@ bool Bot::Save()
 
 	// All of these continue to process if any fail
 	all_saved &= database.botdb.SaveBuffs(this);
+	BOTORIGIN_HOOK(BotOriginHook::ForeignThreadFailure("bot_foreign_thread_fail", database);)
 	all_saved &= database.botdb.SaveTimers(this);
 	all_saved &= database.botdb.SaveStance(this);
 	all_saved &= database.botdb.SaveBotSettings(this);
@@ -1910,6 +1912,13 @@ bool Bot::Save()
 	if (probe.Failed()) {
 		all_saved = false;   // a repository-based part failed without saying so
 	}
+
+	BOTORIGIN_HOOK(
+		if (BotOriginHook::Take("bot_save_false")) {
+			LogInfo("BOTORIGIN_HOOK [bot_save_false] Save of bot [{}] answers false without any SQL error", GetCleanName());
+			all_saved = false;
+		}
+	)
 
 	if (!all_saved) {
 		LogError("Bot [{}] ({}): save incomplete (process-wide failed queries so far: {})", GetCleanName(), GetBotID(), DBcore::FailedQueryCount());

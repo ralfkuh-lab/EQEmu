@@ -18,6 +18,7 @@
 #include "client.h"
 
 #include "common/bot_origin_state.h"
+#include "common/botorigin_test_hooks.h"
 #include "common/data_bucket.h"
 #include "common/data_verification.h"
 #include "common/eqemu_logsys.h"
@@ -463,8 +464,16 @@ int Client::HandlePacket(const EQApplicationPacket *app)
 	// even loaded, no second ZoneEntry); only the timer (ZoneEntryClaimTick) continues the entry
 	if (m_zone_entry_claim.BlocksPackets()) {
 		LogDebug("Packet [{}] ignored: zone entry claim pending for [{}]", OpcodeManager::EmuToName(opcode), GetCleanName());
+		BOTORIGIN_HOOK(LogInfo("BOTORIGIN_HOOK packet [{}] ignored: claim pending for char [{}] (name [{}])", OpcodeManager::EmuToName(opcode), character_id, GetCleanName());)
 		return true;
 	}
+
+	BOTORIGIN_HOOK(
+		if (BotOriginHook::HeldEntries().count(this)) {
+			LogInfo("BOTORIGIN_HOOK packet [{}] ignored: entry of char [{}] held after its claim (entry_hold_after_claim)", OpcodeManager::EmuToName(opcode), character_id);
+			return true;
+		}
+	)
 
 #if EQDEBUG >= 9
 	std::cout << "Received 0x" << std::hex << std::setw(4) << std::setfill('0') << opcode << ", size=" << std::dec << app->size << std::endl;
@@ -483,6 +492,8 @@ int Client::HandlePacket(const EQApplicationPacket *app)
 
 		ClientPacketProc p;
 		p = ConnectingOpcodes[opcode];
+
+		BOTORIGIN_HOOK(LogInfo("BOTORIGIN_HOOK connecting packet [{}] of char [{}] conn_state {}", OpcodeManager::EmuToName(opcode), character_id, static_cast<int>(conn_state));)
 
 		//call the processing routine
 		(this->*p)(app);
@@ -1283,11 +1294,38 @@ void Client::ZoneEntryClaimTick()
 		return;
 	}
 
+	BOTORIGIN_HOOK(
+		// claim_hold: the pending entry makes no attempt (no attempt counted) while the file exists; meanwhile a duplicate or a
+		// foreign OP_ZoneEntry can be pushed through the normal packet entry (it must be ignored, the identity must stay)
+		if (BotOriginHook::Armed("claim_hold")) {
+			const bool dup = BotOriginHook::Take("claim_inject_dup");
+			const bool foreign = !dup && BotOriginHook::Take("claim_inject_foreign");
+			if ((dup || foreign) && m_zone_entry_retry) {
+				std::unique_ptr<EQApplicationPacket> injected(m_zone_entry_retry->Copy());
+				auto* icze = (ClientZoneEntry_Struct*) injected->pBuffer;
+				const std::string before = icze->char_name;
+				if (foreign) {
+					const auto other = BotOriginHook::Text("claim_inject_foreign_name");
+					strn0cpy(icze->char_name, other.empty() ? "Tstc" : other.c_str(), sizeof(icze->char_name));
+				}
+				const auto handled = HandlePacket(injected.get());
+				LogInfo("BOTORIGIN_HOOK injected {} OP_ZoneEntry [{}] (stored entry [{}]) during the pending claim: HandlePacket {}, still pending {}, identity char [{}] account [{}] auth session {}",
+					dup ? "duplicate" : "foreign", icze->char_name, before, handled, m_zone_entry_claim.Pending(), character_id, account_id, m_origin_auth_session);
+			}
+			return;
+		}
+	)
+
 	if (!m_zone_entry_retry_timer.Check()) {
 		return;
 	}
 
+#ifdef BOTORIGIN_TEST_HOOKS
+	const auto status = BotOriginHook::ClaimStatus<BotOriginState::Status>(false, [&] { return BotOriginState::ClaimClient(database, character_id, m_origin_auth_session); });
+	LogInfo("BOTORIGIN_HOOK claim attempt {} of char [{}] session {}: status {}", m_zone_entry_claim.Attempts() + 1, character_id, m_origin_auth_session, static_cast<int>(status));
+#else
 	const auto status = BotOriginState::ClaimClient(database, character_id, m_origin_auth_session);
+#endif
 	switch (m_zone_entry_claim.Tick(status)) {
 		case BotOriginState::PendingClaim::Step::Wait:
 			return;
@@ -1343,13 +1381,26 @@ void Client::Handle_Connect_OP_ZoneEntry(const EQApplicationPacket *app)
 	// the session world put into the authenticated zone entry. The previous zone may still be saving: a refused claim
 	// is retried every 100 ms from Client::Process (up to 2 s, non-blocking); no claim = no entry (kicked before
 	// anything is loaded or saved).
+	BOTORIGIN_HOOK(
+		// diagnosis: the same entry answered late on the normal path (blocking, from HandlePacket)
+		if (const int ms = BotOriginHook::TakeInt("entry_sleep_ms")) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+		}
+	)
+
 	if (BotOriginState::Enabled() && !m_zone_entry_resuming) {
 		m_origin_auth_session = auth_origin_session;
+#ifdef BOTORIGIN_TEST_HOOKS
+		const auto status = BotOriginHook::ClaimStatus<BotOriginState::Status>(BotOriginHook::Armed("claim_hold"), [&] { return BotOriginState::ClaimClient(database, character_id, auth_origin_session); });
+		LogInfo("BOTORIGIN_HOOK first claim of char [{}] [{}] session {}: status {}", character_id, cze->char_name, auth_origin_session, static_cast<int>(status));
+#else
 		const auto status = BotOriginState::ClaimClient(database, character_id, auth_origin_session);
+#endif
 		switch (m_zone_entry_claim.Begin(status)) {
 			case BotOriginState::PendingClaim::Step::Wait:
 				m_zone_entry_retry.reset(app->Copy());
 				m_zone_entry_retry_timer.Start(100);
+				BOTORIGIN_HOOK(LogInfo("BOTORIGIN_HOOK claim of char [{}] [{}] is pending (session {})", character_id, cze->char_name, auth_origin_session);)
 				return;
 			case BotOriginState::PendingClaim::Step::Proceed:
 				break;
@@ -1361,6 +1412,24 @@ void Client::Handle_Connect_OP_ZoneEntry(const EQApplicationPacket *app)
 
 		m_origin_session = auth_origin_session;
 	}
+
+	BOTORIGIN_HOOK(
+		// finding E1: hold the entry right after a successful claim, before anything is loaded (the socket can then be dropped)
+		if (BotOriginState::Enabled() && m_origin_session && BotOriginHook::Take("entry_hold_after_claim")) {
+			auto row = database.QueryDatabase(fmt::format("SELECT `mode`, `session_id`, `holder_id`, `handoff_ready` FROM `bot_origin_state` WHERE `character_id` = {}", character_id));
+			std::string state = "unreadable";
+			if (row.Success() && row.RowCount()) {
+				auto r = row.begin();
+				state = fmt::format("mode {} session {} holder {} handoff_ready {}", r[0], r[1], r[2], r[3]);
+			}
+			LogInfo("BOTORIGIN_HOOK entry of char [{}] [{}] HELD after its claim: m_origin_session {} own holder {} client_data_loaded {}; row: {}",
+				character_id, cze->char_name, m_origin_session, BotOriginState::HolderId(), ClientDataLoaded(), state);
+			BotOriginHook::HeldEntries().insert(this);
+			m_zone_entry_resuming = false;
+			return;
+		}
+	)
+	BOTORIGIN_HOOK(LogInfo("BOTORIGIN_HOOK zone entry of [{}] ({}) goes on after the claim (resumed {}, m_origin_session {})", cze->char_name, character_id, m_zone_entry_resuming, m_origin_session);)
 	m_zone_entry_resuming = false;
 
 	strcpy(name, cze->char_name);
@@ -1967,6 +2036,7 @@ void Client::Handle_Connect_OP_ZoneEntry(const EQApplicationPacket *app)
 	SetAttackTimer();
 	conn_state = ZoneInfoSent;
 	zoneinpacket_timer.Start();
+	BOTORIGIN_HOOK(LogInfo("BOTORIGIN_HOOK zone entry of [{}] ({}): profile, spawn and zone info sent", GetCleanName(), character_id);)
 	return;
 }
 

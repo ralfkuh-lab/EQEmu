@@ -18,6 +18,7 @@
 #include "client.h"
 
 #include "common/bot_origin_state.h"
+#include "common/botorigin_test_hooks.h"
 #include "common/data_bucket.h"
 #include "common/data_verification.h"
 #include "common/eqemu_logsys.h"
@@ -786,6 +787,19 @@ Client::~Client() {
 	const bool data_loaded = ClientDataLoaded();
 	const bool final_save_ok = Save(2); // This fails when database destructor is called first on shutdown
 
+	BOTORIGIN_HOOK(
+		const bool hook_held = BotOriginHook::HeldEntries().erase(this) > 0;
+		LogInfo("BOTORIGIN_HOOK ~Client char [{}] name [{}]: m_origin_session {} data_loaded {} final_save_ok {} zoning {} held_entry {}",
+			CharacterID(), GetCleanName(), m_origin_session, data_loaded, final_save_ok, bZoning, hook_held);
+		// a genuine Refused -> Ok at the target zone: the source opens its handoff late (blocks this process for the time given)
+		if (m_origin_session && bZoning) {
+			if (const int ms = BotOriginHook::TakeInt("release_delay_ms")) {
+				std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+				LogInfo("BOTORIGIN_HOOK ~Client char [{}]: handoff opened {} ms late", CharacterID(), ms);
+			}
+		}
+	)
+
 	// nS-botorigin2: the reservation ends only after a successful final save; a zoning client keeps it for the next
 	// zone (handoff). A failed save leaves the row locked (recovery SQL with the stack down), never a silent release.
 	if (m_origin_session) {
@@ -1044,7 +1058,7 @@ bool Client::Save(uint8 iCommitNow) {
 	// save character binds
 	// this may not need to be called in Save() but it's here for now
 	// to maintain the current behavior
-	required([&] { database.SaveCharacterBinds(this); });
+	required([&] { database.SaveCharacterBinds(this); BOTORIGIN_HOOK(BotOriginHook::ForeignThreadFailure("foreign_thread_fail", database);) });
 
 	/* Save Character Buffs */
 	required([&] { database.SaveBuffs(this); });
@@ -1134,6 +1148,13 @@ bool Client::Save(uint8 iCommitNow) {
 	}
 
 	LogInfo("Save for [{}] took [{}]", GetCleanName(), timer.elapsed());
+
+	BOTORIGIN_HOOK(
+		if (BotOriginHook::Take("client_save_false")) {
+			LogInfo("BOTORIGIN_HOOK [client_save_false] Save for [{}] answers false without any SQL error", GetCleanName());
+			required_saved = false;
+		}
+	)
 
 	if (!(character_saved && required_saved)) {
 		LogError("Save for [{}] incomplete (character data {}, other required parts {}; process-wide failed queries so far: {})", GetCleanName(), character_saved, required_saved, DBcore::FailedQueryCount());

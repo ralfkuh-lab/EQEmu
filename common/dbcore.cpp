@@ -19,6 +19,7 @@
 
 #include <atomic>
 
+#include "common/botorigin_test_hooks.h"
 #include "common/eqemu_logsys.h"
 #include "common/misc_functions.h"
 #include "common/mysql_stmt.h"
@@ -97,6 +98,17 @@ MySQLRequestResult DBcore::QueryDatabase(const char *query, uint32 querylen, boo
 	timer.reset();
 
 	std::scoped_lock lock(*m_mutex);
+
+	BOTORIGIN_HOOK(
+		if (BotOriginHook::DbFail(query)) {
+			++g_failed_queries;
+			++t_failed_queries;
+			auto hook_error = new char[MYSQL_ERRMSG_SIZE];
+			snprintf(hook_error, MYSQL_ERRMSG_SIZE, "#1146: BOTORIGIN_HOOK injected failure");
+			LogMySQLError("MySQL Error (1146) [BOTORIGIN_HOOK injected failure] Query [{}]", query);
+			return MySQLRequestResult(nullptr, 0, 0, 0, 0, 1146, hook_error);
+		}
+	)
 
 	// Reconnect if we are not connected before hand.
 	if (m_link->status != Connected) {

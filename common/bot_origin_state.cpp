@@ -1,4 +1,5 @@
 #include "common/bot_origin_state.h"
+#include "common/botorigin_test_hooks.h"
 
 #include "common/database.h"
 #include "common/eqemu_config.h"
@@ -68,6 +69,25 @@ public:
 	// true = committed and acknowledged
 	bool Commit()
 	{
+		BOTORIGIN_HOOK(
+			// tx_commit_ack_lost: really applied, answer lost; tx_commit_rollback_lost: not applied, answer lost (the connection is
+			// treated as lost in both cases and replaced, like a transport failure at the COMMIT)
+			if (BotOriginHook::Take("tx_commit_ack_lost")) {
+				Exec("COMMIT");
+				LogInfo("BOTORIGIN_HOOK [tx_commit_ack_lost] COMMIT applied, its answer dropped");
+				lost = true;
+				unknown = true;
+				return false;
+			}
+			if (BotOriginHook::Take("tx_commit_rollback_lost")) {
+				Exec("ROLLBACK");
+				LogInfo("BOTORIGIN_HOOK [tx_commit_rollback_lost] ROLLBACK instead of COMMIT, reported as an unanswered COMMIT");
+				lost = true;
+				unknown = true;
+				return false;
+			}
+		)
+
 		if (BotOriginState::g_tx_commit_ack_lost) {
 			Exec("COMMIT");   // really applied ...
 			lost = true;      // ... but the answer is reported as lost

@@ -16,6 +16,7 @@
 	along with this program. If not, see <http://www.gnu.org/licenses/>.
 */
 #include "client.h"
+#include "common/botorigin_test_hooks.h"
 
 #include "common/classes.h"
 #include "common/content/world_content_service.h"
@@ -799,6 +800,21 @@ bool Client::HandleEnterWorldPacket(const EQApplicationPacket *app) {
 	auto ew = (EnterWorld_Struct *) app->pBuffer;
 	strn0cpy(char_name, ew->name, sizeof(char_name));
 
+	BOTORIGIN_HOOK(
+		// the ReturnHome / Tutorial buttons of the character select, set as if the client had pressed them (the test bridge has no
+		// way to press them): one login each
+		if (!is_player_zoning && BotOriginHook::Take("login_return_home")) {
+			ew->return_home = 1;
+			ew->tutorial = 0;
+			LogInfo("BOTORIGIN_HOOK [login_return_home] login of [{}] asks for ReturnHome", char_name);
+		}
+		if (!is_player_zoning && BotOriginHook::Take("login_tutorial")) {
+			ew->tutorial = 1;
+			ew->return_home = 0;
+			LogInfo("BOTORIGIN_HOOK [login_tutorial] login of [{}] asks for the Tutorial", char_name);
+		}
+	)
+
 	const auto& l = CharacterDataRepository::GetWhere(
 		database,
 		fmt::format(
@@ -971,6 +987,16 @@ bool Client::HandleEnterWorldPacket(const EQApplicationPacket *app) {
 	// ServerOP_ZoneIncClient. Placed after the checks that can still close the connection. Refused: its linked bot is out.
 	// Unavailable (table missing / database error): with sharing on nobody enters untracked, the connection is closed.
 	// Sharing off: nothing here, no database access (package 1 behaviour).
+	BOTORIGIN_HOOK(
+		// finding F3: the world login stops between its profile read (zone/instance above) and the acquire, at most 60 s
+		for (int i = 0; i < 600 && BotOriginHook::Armed("world_login_hold"); i++) {
+			if (i == 0) {
+				LogInfo("BOTORIGIN_HOOK [world_login_hold] login of [{}] ({}) held before the acquire, destination read so far {}/{}", char_name, charid, zone_id, instance_id);
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		}
+	)
+
 	if (BotOriginState::Enabled()) {
 		m_origin_session = 0;
 		uint32 dead_corpse = 0;

@@ -1,6 +1,7 @@
 #include "zone/bot_origin_xp.h"
 
 #include "common/bot_origin_state.h"
+#include "common/botorigin_test_hooks.h"
 #include "common/database.h"
 #include "common/eqemu_config.h"
 #include "common/eqemu_logsys.h"
@@ -149,6 +150,19 @@ Database *BotOriginXP::Connection()
 
 BotOriginXP::Outcome BotOriginXP::AwardPrivate(uint32_t origin_id, uint64_t session, uint64_t holder, uint64_t seq, const ComputeFn &compute)
 {
+	BOTORIGIN_HOOK(
+		// a database outage for the XP award only (the rest of the zone keeps its database): nothing is sent
+		if (BotOriginHook::Armed("xp_award_fail")) {
+			LogInfo("BOTORIGIN_HOOK [xp_award_fail] award of origin [{}] sequence {} fails before BEGIN", origin_id, seq);
+			return {};
+		}
+		const auto hook_started = std::chrono::steady_clock::now();
+		struct HookTiming {
+			uint32_t origin; uint64_t seq; std::chrono::steady_clock::time_point t0;
+			~HookTiming() { LogInfo("BOTORIGIN_HOOK award timing origin [{}] seq {}: {} us", origin, seq, std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count()); }
+		} hook_timing{origin_id, seq, hook_started};
+	)
+
 	// the idle connection may have died: one fresh connection and a second try, but only if nothing was begun
 	for (int attempt = 0; attempt < 2; attempt++) {
 		auto *db = Connection();
@@ -284,7 +298,30 @@ BotOriginXP::Outcome BotOriginXP::Award(
 		return out;   // still before COMMIT, the transaction died with the connection
 	}
 
+	BOTORIGIN_HOOK(
+		if (const int ms = BotOriginHook::Int("xp_latency_ms", 0)) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(ms));   // database latency inside the open transaction
+		}
+		// not committed, and the caller cannot know it: ROLLBACK instead of COMMIT, reported as an unanswered COMMIT
+		if (BotOriginHook::Take("xp_commit_rollback_lost")) {
+			db.QueryDatabase(std::string("ROLLBACK"), false);
+			LogInfo("BOTORIGIN_HOOK [xp_commit_rollback_lost] origin [{}] sequence {}: rolled back, reported as unanswered COMMIT", origin_id, seq);
+			out.status = Status::Unclear;
+			return out;
+		}
+	)
+
 	auto commit = db.QueryDatabase(std::string("COMMIT"), false);
+
+	BOTORIGIN_HOOK(
+		// committed for real, only the answer is lost
+		if (commit.Success() && BotOriginHook::Take("xp_commit_ack_lost")) {
+			LogInfo("BOTORIGIN_HOOK [xp_commit_ack_lost] origin [{}] sequence {}: COMMIT applied, its answer dropped", origin_id, seq);
+			out.status = Status::Unclear;
+			return out;
+		}
+	)
+
 	if (!commit.Success()) {
 		LogError("bot_origin_xp: COMMIT for origin {} sequence {} not confirmed (error {}: {})", origin_id, seq, commit.ErrorNumber(), commit.ErrorMessage());
 		out.status = Status::Unclear;

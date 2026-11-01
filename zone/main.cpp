@@ -15,6 +15,7 @@
 	You should have received a copy of the GNU General Public License
 	along with this program. If not, see <http://www.gnu.org/licenses/>.
 */
+#include "common/botorigin_test_hooks.h"
 #include "common/crash.h"
 #include "common/database/database_update.h"
 #include "common/eq_packet_structs.h"
@@ -513,6 +514,7 @@ int main(int argc, char **argv)
 	auto loop_fn = [&](EQ::Timer *t) {
 		//Advance the timer to our current point in time
 		Timer::SetCurrentTime();
+		BOTORIGIN_HOOK(BotOriginHook::ContentProbe(database, content_db);)
 
 		/**
 		 * Calculate frame time
