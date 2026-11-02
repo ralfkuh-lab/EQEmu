@@ -3286,7 +3286,11 @@ uint16 Client::GetMaxSkillAfterSpecializationRules(EQ::skills::SkillType skillid
 
 	uint16 MaxSpecializations = aabonuses.SecondaryForte ? 2 : 1;
 
-	if (skillid >= EQ::skills::SkillSpecializeAbjure && skillid <= EQ::skills::SkillSpecializeEvocation)
+	// Solo server: with Skills:UnlimitedSpecializations every school rises to the class cap and nothing is reset
+	if (
+		!RuleB(Skills, UnlimitedSpecializations) &&
+		skillid >= EQ::skills::SkillSpecializeAbjure && skillid <= EQ::skills::SkillSpecializeEvocation
+	)
 	{
 		bool HasPrimarySpecSkill = false;
 
