@@ -4940,6 +4940,7 @@ void Bot::FinishTrade(Client* client, BotTradeType trade_type, int16 chosen_slot
 		!client ||
 		GetOwner() != client ||
 		!IsControlledByOwner() ||   // nS-botorigin2: no trades with a shared linked bot (equipment is the owner's)
+		IsLinkedBot() ||            // nU-botgear: a linked bot's gear is a copy of its origin's, nothing goes in or out
 		client->GetTradeskillObject() ||
 		client->trade->state == Trading
 	) {
@@ -6404,6 +6405,12 @@ bool Bot::IsBotAttackAllowed(Mob* attacker, Mob* target, bool& hasRuleDefined) {
 }
 
 void Bot::EquipBot() {
+	// nU-botgear: with sharing on a linked bot holds the exclusive reservation of its origin here (BotDatabase::LoadBot, before
+	// construction), so the origin is offline and its saved gear is final: copy it, before the stats are calculated
+	if (IsLinkedBot() && BotOriginState::Enabled()) {
+		database.botdb.CopyOriginGear(GetBotID(), m_origin_character_id, GetBaseRace(), GetClass());
+	}
+
 	GetBotItems(m_inv);
 	const EQ::ItemInstance* inst = nullptr;
 	const EQ::ItemData* item = nullptr;

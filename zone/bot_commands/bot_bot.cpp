@@ -110,6 +110,11 @@ void bot_command_clone(Client *c, const Seperator *sep)
 		return;
 	}
 
+	if (my_bot->IsLinkedBot()) {   // nU-botgear: a clone would take the copy of the origin's gear out as an ordinary bot
+		c->Message(Chat::Red, "%s is a linked bot and cannot be cloned.", my_bot->GetCleanName());
+		return;
+	}
+
 	if (!my_bot->GetBotID()) {
 		c->Message(
 			Chat::White,

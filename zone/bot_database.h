@@ -91,6 +91,7 @@ public:
 	bool LoadItemBySlot(const uint32 bot_id, const uint32 slot_id, uint32& item_id);
 	bool SaveItemBySlot(Bot* b, const uint32 slot_id, const EQ::ItemInstance* inst);
 	bool DeleteItemBySlot(const uint32 bot_id, const uint32 slot_id);
+	bool CopyOriginGear(const uint32 bot_id, const uint32 origin_id, const uint16 race_id, const uint16 class_id);   // nU-botgear
 
 	bool SaveEquipmentColor(const uint32 bot_id, const int16 slot_id, const uint32 color);
 

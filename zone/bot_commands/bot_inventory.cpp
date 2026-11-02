@@ -88,6 +88,11 @@ void bot_command_inventory_give(Client* c, const Seperator* sep)
 		return;
 	}
 
+	if (my_bot->IsLinkedBot()) {   // nU-botgear: the gear is a copy of the origin's, the bot takes no items
+		c->Message(Chat::Red, "%s wears a copy of its character's gear and takes no items.", my_bot->GetCleanName());
+		return;
+	}
+
 	my_bot->FinishTrade(c, Bot::BotTradeClientNoDropNoTrade, chosen_slot);
 }
 
@@ -224,6 +229,11 @@ void bot_command_inventory_remove(Client* c, const Seperator* sep)
 
 	if (!my_bot->IsControlledByOwner()) {   // nS-botorigin2: equipment of a shared linked bot belongs to its owner
 		c->Message(Chat::Red, "Only the owner of %s can take items from it.", my_bot->GetCleanName());
+		return;
+	}
+
+	if (my_bot->IsLinkedBot()) {   // nU-botgear: the gear is a copy of the origin's, it never leaves the bot
+		c->Message(Chat::Red, "%s wears a copy of its character's gear, nothing can be taken from it.", my_bot->GetCleanName());
 		return;
 	}
 

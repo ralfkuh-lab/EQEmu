@@ -1352,6 +1352,78 @@ bool BotDatabase::DeleteItemBySlot(const uint32 bot_id, const uint32 slot_id)
 	return true;
 }
 
+// nU-botgear: a linked bot wears a copy of its origin's worn items (owner 2026-10-29: gear is copied one way, character ->
+// bot, at every spawn; the bot has no gear of its own). The bot's rows are replaced by the origin's saved equipment rows
+// (slots EQUIPMENT_BEGIN..END with charges, colour, attunement, augments and ornaments as stored); an item this bot cannot
+// wear (race, class, slot) is skipped. Copy only: the origin's rows are read, never changed. An unreadable origin
+// inventory keeps the bot's previous rows (false); lore/no-drop do not apply, it is the same character's gear.
+bool BotDatabase::CopyOriginGear(const uint32 bot_id, const uint32 origin_id, const uint16 race_id, const uint16 class_id)
+{
+	if (!bot_id || !origin_id) {
+		return false;
+	}
+
+	auto results = database.QueryDatabase(
+		fmt::format(
+			"SELECT `slot_id`, `item_id`, `charges`, `color`, `instnodrop`, `custom_data`, `ornament_icon`, `ornament_idfile`, "
+			"`ornament_hero_model`, `augment_one`, `augment_two`, `augment_three`, `augment_four`, `augment_five`, `augment_six` "
+			"FROM `inventory` WHERE `character_id` = {} AND `slot_id` BETWEEN {} AND {} ORDER BY `slot_id`",
+			origin_id,
+			EQ::invslot::EQUIPMENT_BEGIN,
+			EQ::invslot::EQUIPMENT_END
+		)
+	);
+	if (!results.Success()) {
+		LogError("Bot [{}]: the gear of origin [{}] could not be read (error {}: {}), keeping its previous gear", bot_id, origin_id, results.ErrorNumber(), results.ErrorMessage());
+		return false;
+	}
+
+	std::vector<BotInventoriesRepository::BotInventories> l;
+	for (auto row : results) {
+		const auto slot_id = Strings::ToUnsignedInt(row[0]);
+		const auto item_id = Strings::ToUnsignedInt(row[1]);
+		const auto* item   = database.GetItem(item_id);
+		if (!item || !item->IsEquipable(race_id, class_id) || !(item->Slots & (1 << slot_id))) {
+			LogError("Bot [{}]: item [{}] in slot [{}] of origin [{}] cannot be worn by the bot, not copied", bot_id, item_id, slot_id, origin_id);
+			continue;
+		}
+
+		auto e = BotInventoriesRepository::NewEntity();
+
+		e.bot_id              = bot_id;
+		e.slot_id             = slot_id;
+		e.item_id             = item_id;
+		e.inst_charges        = static_cast<uint16>(Strings::ToUnsignedInt(row[2]));
+		e.inst_color          = Strings::ToUnsignedInt(row[3]);
+		e.inst_no_drop        = static_cast<uint8>(Strings::ToUnsignedInt(row[4]));
+		e.inst_custom_data    = row[5] ? row[5] : "";
+		e.ornament_icon       = Strings::ToUnsignedInt(row[6]);
+		e.ornament_id_file    = Strings::ToUnsignedInt(row[7]);
+		e.ornament_hero_model = Strings::ToInt(row[8]);
+		e.augment_1           = Strings::ToUnsignedInt(row[9]);
+		e.augment_2           = Strings::ToUnsignedInt(row[10]);
+		e.augment_3           = Strings::ToUnsignedInt(row[11]);
+		e.augment_4           = Strings::ToUnsignedInt(row[12]);
+		e.augment_5           = Strings::ToUnsignedInt(row[13]);
+		e.augment_6           = Strings::ToUnsignedInt(row[14]);
+
+		l.push_back(e);
+	}
+
+	const auto deleted = database.QueryDatabase(fmt::format("DELETE FROM `bot_inventories` WHERE `bot_id` = {}", bot_id));
+	if (!deleted.Success()) {
+		LogError("Bot [{}]: its previous gear could not be removed (error {}: {}), keeping it", bot_id, deleted.ErrorNumber(), deleted.ErrorMessage());
+		return false;
+	}
+
+	if (!l.empty() && !BotInventoriesRepository::InsertMany(database, l)) {
+		LogError("Bot [{}]: the gear copy of origin [{}] could not be saved ({} items), the bot spawns without gear", bot_id, origin_id, l.size());
+		return false;
+	}
+
+	return true;
+}
+
 bool BotDatabase::SaveEquipmentColor(const uint32 bot_id, const int16 slot_id, const uint32 color)
 {
 	if (!bot_id) {
