@@ -23,6 +23,7 @@
 #include "common/data_verification.h"
 #include "common/repositories/bot_inventories_repository.h"
 #include "common/repositories/character_alternate_abilities_repository.h"
+#include "common/repositories/character_data_repository.h"
 #include "common/repositories/character_exp_modifiers_repository.h"
 #include "common/repositories/character_disciplines_repository.h"
 #include "common/repositories/character_spells_repository.h"
@@ -1703,6 +1704,57 @@ uint8 Bot::ResolveOriginLevel(const uint32 origin_character_id)
 	}
 
 	return database.botdb.LoadOriginLevel(origin_character_id);
+}
+
+// nU-botbind (owner 2026-11-04): Bind Affinity on a linked bot (<Name>X) binds its origin (the AI character) here: the same
+// rules as for a client (BotOriginState::BindAllowed: BindAnywhere, or the zone allows binding and it is a city / the caster is
+// the target / a special bind location), then character_bind slot `slot` of the origin is written - the place the bot spawn rules
+// (SpawnSpotAllowed, bind zone) and the origin's next login read. Never while the origin is online as a client (its own row would
+// be overwritten at its next save). The caster (a client) or else the controller is told. True when the bind was written.
+bool Bot::BindOriginHere(Mob* caster, int slot)
+{
+	if (!IsLinkedBot() || !zone) {
+		return false;
+	}
+
+	Mob* tell = (caster && caster->IsClient()) ? caster : GetBotOwner();
+	const uint32 origin = GetOriginCharacterID();
+	auto say = [&](const std::string& text) {
+		if (tell && tell->IsClient()) {
+			tell->Message(Chat::White, text.c_str());
+		}
+	};
+	const std::string name = CharacterDataRepository::FindOne(database, origin).name;
+
+	if (entity_list.GetClientByCharID(origin) || BotOriginState::Mode(database, origin) == "client") {
+		say(fmt::format("{} is online as a player: no bind for the bot.", name));
+		return false;
+	}
+
+	if (!BotOriginState::BindAllowed(RuleB(Character, BindAnywhere), zone->CanBind(), zone->IsCity(), caster == this, zone->IsSpecialBindLocation(GetPosition()))) {
+		if (tell && tell->IsClient()) {
+			tell->MessageString(Chat::SpellFailure, CANNOT_BIND);
+		}
+
+		return false;
+	}
+
+	BotOriginState::Spot spot;
+	spot.valid       = true;
+	spot.zone_id     = zone->GetZoneID();
+	spot.instance_id = (zone->GetInstanceID() != 0 && zone->IsInstancePersistent()) ? zone->GetInstanceID() : 0;
+	spot.x           = GetX();
+	spot.y           = GetY();
+	spot.z           = GetZ();
+	spot.heading     = GetHeading();
+
+	if (BotOriginState::WriteBindSpot(database, origin, slot, spot) != BotOriginState::Status::Ok) {
+		say(fmt::format("{} could not be bound (database).", name));
+		return false;
+	}
+
+	say(fmt::format("{} is now bound here.", name));
+	return true;
 }
 
 // The origin's spell book plus learned disciplines, read again at every spell list rebuild, so a spell scribed

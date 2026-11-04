@@ -144,6 +144,13 @@ bool MoveToTutorial(Database& db, uint32_t character_id, uint32_t tutorial_zone)
 
 // The origin's bind point (character_bind slot 0). valid = false when it has none.
 Status BindSpot(Database& db, uint32_t character_id, Spot& spot);
+// nU-botbind: Bind Affinity cast on a linked bot binds its ORIGIN where the bot stands. BindAllowed is Client's own rule from
+// spell_effects.cpp BindAffinity (a GM / Character:BindAnywhere binds anywhere; else the zone must allow binding and it is a city,
+// or the caster is the target, or the place is a special bind location) - one decision for both. WriteBindSpot writes
+// character_bind (id, slot) of the origin: REPLACE, slot 0..3, a valid spot, an existing character; Ok / Refused (no such
+// character, bad slot or spot) / Unavailable (database error).
+bool BindAllowed(bool bind_anywhere, bool can_bind, bool is_city, bool caster_is_target, bool special_bind_location);
+Status WriteBindSpot(Database& db, uint32_t character_id, int slot, const Spot& spot);
 // An empty player corpse of the origin ("<Name>'s corpse", appearance from character_data) at `spot`; its id.
 Status CreateDeathCorpse(Database& db, uint32_t origin_id, const Spot& spot, uint32_t& corpse_id);
 bool DeleteDeathCorpse(Database& db, uint32_t corpse_id);

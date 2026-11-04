@@ -442,6 +442,8 @@ public:
 	uint8 GetOriginLevel();
 	static uint8 ResolveOriginLevel(uint32 origin_character_id);
 	static bool PartyInCombat(Client* controller);   // nS-botorigin3b
+	// nU-botbind: Bind Affinity on a linked bot binds its origin here (Client's rules, never while the origin is online as a client)
+	bool BindOriginHere(Mob* caster, int slot);
 	static bool AcquireLinkedBot(Client* controller, uint32 origin_character_id, const std::string& bot_name, uint64& session, uint32 rez_corpse_id, uint32& marker);
 	bool OriginAllowsSpell(uint16 spell_id) const;
 	// nS-botorigin5: the kill XP of this linked bot goes to its origin character (rule Bots:LinkedBotXP)

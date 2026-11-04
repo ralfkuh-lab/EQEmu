@@ -1069,6 +1069,9 @@ bool Mob::SpellEffect(Mob* caster, uint16 spell_id, float partial, int level_ove
 							safe_delete(action_packet);
 						}
 					}
+				} else if (IsBot() && CastToBot()->IsLinkedBot()) {
+					// nU-botbind: a linked bot (<Name>X) binds its origin character here (Bot::BindOriginHere)
+					CastToBot()->BindOriginHere(caster, spells[spell_id].base_value[i] - 1);
 				}
 				break;
 			}

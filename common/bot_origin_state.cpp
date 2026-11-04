@@ -524,6 +524,34 @@ BotOriginState::Status BotOriginState::BindSpot(Database& db, uint32_t character
 	return Status::Ok;
 }
 
+bool BotOriginState::BindAllowed(bool bind_anywhere, bool can_bind, bool is_city, bool caster_is_target, bool special_bind_location)
+{
+	return bind_anywhere || (can_bind && (is_city || caster_is_target || special_bind_location));
+}
+
+BotOriginState::Status BotOriginState::WriteBindSpot(Database& db, uint32_t character_id, int slot, const Spot& spot)
+{
+	if (slot < 0 || slot > 3 || !spot.valid || !spot.zone_id) {
+		return Status::Refused;
+	}
+
+	auto exists = db.QueryDatabase(fmt::format("SELECT 1 FROM `character_data` WHERE `id` = {}", character_id));
+	if (!exists.Success()) {
+		return Status::Unavailable;
+	}
+
+	if (!exists.RowCount()) {
+		return Status::Refused;
+	}
+
+	auto results = db.QueryDatabase(fmt::format(
+		"REPLACE INTO `character_bind` (`id`, `slot`, `zone_id`, `instance_id`, `x`, `y`, `z`, `heading`) VALUES ({}, {}, {}, {}, {}, {}, {}, {})",
+		character_id, slot, spot.zone_id, spot.instance_id, spot.x, spot.y, spot.z, spot.heading
+	));
+
+	return results.Success() ? Status::Ok : Status::Unavailable;
+}
+
 BotOriginState::Status BotOriginState::CreateDeathCorpse(Database& db, uint32_t origin_id, const Spot& spot, uint32_t& corpse_id)
 {
 	corpse_id = 0;
