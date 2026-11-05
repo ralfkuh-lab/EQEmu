@@ -1667,6 +1667,16 @@ bool Mob::SpellEffect(Mob* caster, uint16 spell_id, float partial, int level_ove
 					} else {
 						SetFeigned(true);
 					}
+				} else if (IsBot()) {
+					// nU-botbind2: the spell Feign Death on a bot (same chance as the client branch); the bot does not lie down:
+					// feign aggro is cleared (mobs move on), the state is dropped at once - like the monk bot's evade (Bot::TryEvade)
+					if (zone->random.Int(0, 99) > spells[spell_id].base_value[i]) {
+						SetFeigned(false);
+						entity_list.MessageCloseString(this, false, 200, 10, STRING_FEIGNFAILED, GetName());
+					} else {
+						SetFeigned(true);
+						SetFeigned(false);
+					}
 				}
 				break;
 			}

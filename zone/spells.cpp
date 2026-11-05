@@ -4219,6 +4219,13 @@ bool Mob::SpellOnTarget(
 					(!IsAllianceSpell(spell_id) && !IsBeneficialAllowed(spelltar)) ||
 					(IsGroupOnlySpell(spell_id) &&
 						!(
+							// nU-botbind2: Bind Affinity on a linked bot (<Name>X) of the caster's own group (pBasicGroupTarget is only set for client targets)
+							(
+								pBasicGroup &&
+								IsEffectInSpell(spell_id, SpellEffect::BindAffinity) &&
+								spelltar->IsBot() && spelltar->CastToBot()->IsLinkedBot() &&
+								pBasicGroup == entity_list.GetGroupByMob(spelltar)
+							) ||
 							(
 								pBasicGroup &&
 								(
