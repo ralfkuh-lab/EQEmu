@@ -467,11 +467,11 @@ void BotOriginState::CancelHandoffs(Database& db, uint32_t controller_id)
 }
 
 std::vector<BotOriginState::Orphan> BotOriginState::FindOrphans(
-	Database& db, const std::set<uint64_t>& live_holders, const std::function<bool(uint32_t)>& controller_online)
+	Database& db, const std::set<uint64_t>& dead_holders, const std::function<bool(uint32_t)>& controller_online)
 {
 	std::vector<Orphan> out;
 	auto results = db.QueryDatabase(
-		"SELECT `character_id`, `controller_id`, `session_id`, `holder_id`, `handoff_ready` FROM `bot_origin_state` WHERE `mode` = 'bot'"
+		"SELECT `character_id`, `mode`, `controller_id`, `session_id`, `holder_id`, `handoff_ready` FROM `bot_origin_state` WHERE `mode` <> 'idle'"
 	);
 	if (!results.Success()) {
 		return out;
@@ -480,13 +480,14 @@ std::vector<BotOriginState::Orphan> BotOriginState::FindOrphans(
 	for (auto row = results.begin(); row != results.end(); ++row) {
 		Orphan o;
 		o.character_id = std::stoul(row[0]);
-		o.controller_id = std::stoul(row[1]);
-		o.session = std::stoull(row[2]);
-		o.holder = std::stoull(row[3]);
-		o.handoff = std::stoi(row[4]) != 0;
+		o.mode = row[1];
+		o.controller_id = std::stoul(row[2]);
+		o.session = std::stoull(row[3]);
+		o.holder = std::stoull(row[4]);
+		o.handoff = std::stoi(row[5]) != 0;
 
-		const bool dead_holder = o.holder != 0 && !live_holders.count(o.holder);
-		const bool lost_handoff = o.holder == 0 && o.handoff && !controller_online(o.controller_id);
+		const bool dead_holder = o.holder != 0 && dead_holders.count(o.holder);
+		const bool lost_handoff = o.mode == "bot" && o.holder == 0 && o.handoff && !controller_online(o.controller_id);
 		if (dead_holder || lost_handoff) {
 			out.push_back(o);
 		}
@@ -497,12 +498,16 @@ std::vector<BotOriginState::Orphan> BotOriginState::FindOrphans(
 
 bool BotOriginState::ReleaseOrphan(Database& db, const Orphan& orphan)
 {
+	if (orphan.mode != "bot" && orphan.mode != "client") {
+		return false;
+	}
+
 	uint32_t affected = 0;
 
 	return Run(db, fmt::format(
 		"UPDATE `bot_origin_state` SET `mode` = 'idle', `controller_id` = 0, `session_id` = 0, `holder_id` = 0, `handoff_ready` = 0 "
-		"WHERE `character_id` = {} AND `mode` = 'bot' AND `session_id` = {} AND `holder_id` = {} AND `handoff_ready` = {}",
-		orphan.character_id, orphan.session, orphan.holder, orphan.handoff ? 1 : 0
+		"WHERE `character_id` = {} AND `mode` = '{}' AND `session_id` = {} AND `holder_id` = {} AND `handoff_ready` = {}",
+		orphan.character_id, orphan.mode, orphan.session, orphan.holder, orphan.handoff ? 1 : 0
 	), &affected) && affected == 1;
 }
 

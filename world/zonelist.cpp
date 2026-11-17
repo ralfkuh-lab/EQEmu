@@ -19,6 +19,9 @@
 
 #include "common/content/world_content_service.h"
 #include "common/bot_origin_state.h"
+#include <csignal>
+#include <cerrno>
+#include <fstream>
 #include "common/event_sub.h"
 #include "common/events/player_event_logs.h"
 #include "common/json/json.h"
@@ -56,30 +59,62 @@ ZSList::ZSList()
 	m_orphan_sweep = std::make_unique<EQ::Timer>(30000, true, std::bind(&ZSList::SweepOrphanedBots, this, std::placeholders::_1));
 }
 
-// nU-orphanlock: a bot row whose holder is not a live zone process (and a handoff nobody can claim) is released. Two sweeps in a row
-// (30 s) must see the same row before it is touched; a zone that only lost its world connection says hello again when it reconnects.
-// With a connected zone that has not said hello yet (older binary, just connected) nothing is decided.
+void ZSList::NoteBotHolder(uint64 holder, uint32 pid, const std::string &ip)
+{
+	if (holder && pid && ip == "127.0.0.1") {   // a pid is only meaningful for a zone on this host
+		m_holder_pid[holder] = pid;
+	}
+}
+
+// the process exists and is not a zombie (a crashed zone nobody has reaped yet is dead)
+static bool ProcessAlive(uint32 pid)
+{
+	if (kill(static_cast<pid_t>(pid), 0) != 0 && errno != EPERM) {
+		return false;
+	}
+
+	std::ifstream stat(fmt::format("/proc/{}/stat", pid));
+	std::string line;
+	if (std::getline(stat, line)) {
+		const auto close = line.rfind(')');
+		if (close != std::string::npos && close + 2 < line.size() && line[close + 2] == 'Z') {
+			return false;
+		}
+	}
+
+	return true;
+}
+
+// nU-orphanlock: bot/client rows of a zone process that is GONE (not connected, process dead) and handoffs nobody can claim are released.
+// Fail closed: a zone that only lost its world connection (alive), a holder the World never heard of and a connected zone without hello
+// are never touched. Two sweeps in a row (30 s) must see the same row before it is released.
 void ZSList::SweepOrphanedBots(EQ::Timer *t)
 {
 	if (!BotOriginState::Enabled()) {
 		return;
 	}
 
-	std::set<uint64_t> live;
+	std::set<uint64_t> connected;
+	bool no_hello = false;
 	for (const auto &z : zone_server_list) {
-		if (!z->IsConnected()) {
-			continue;
+		if (z->IsConnected()) {
+			z->GetBotHolderId() ? (void) connected.insert(z->GetBotHolderId()) : (void) (no_hello = true);
 		}
-
-		if (!z->GetBotHolderId()) {
-			m_orphan_pending.clear();
-			return;
-		}
-
-		live.insert(z->GetBotHolderId());
 	}
 
-	const auto orphans = BotOriginState::FindOrphans(database, live, [](uint32_t id) {
+	if (no_hello && !m_warned_no_hello) {
+		m_warned_no_hello = true;
+		LogWarning("bot_origin_state sweep: a connected zone has not sent its bot holder hello (older zone binary?); its rows are never released");
+	}
+
+	std::set<uint64_t> dead;
+	for (const auto &[holder, pid] : m_holder_pid) {
+		if (!connected.count(holder) && !ProcessAlive(pid)) {
+			dead.insert(holder);
+		}
+	}
+
+	const auto orphans = BotOriginState::FindOrphans(database, dead, [](uint32_t id) {
 		return ClientList::Instance()->FindCLEByCharacterID(id) != nullptr;
 	});
 
@@ -93,8 +128,9 @@ void ZSList::SweepOrphanedBots(EQ::Timer *t)
 
 		if (BotOriginState::ReleaseOrphan(database, o)) {
 			LogInfo(
-				"bot_origin_state: character [{}] was locked as a bot of controller [{}] by {} - released",
+				"bot_origin_state: character [{}] was locked as {} of controller [{}] by {} - released",
 				o.character_id,
+				o.mode == "bot" ? "a bot" : "a client",
 				o.controller_id,
 				o.holder ? fmt::format("a zone process that is gone (holder {})", o.holder) : std::string("a zoning handoff nobody can claim")
 			);

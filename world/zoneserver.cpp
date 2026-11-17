@@ -692,6 +692,7 @@ void ZoneServer::HandleMessage(uint16 opcode, const EQ::Net::Packet &p) {
 		case ServerOP_BotHolderHello: {
 			if (pack->size == sizeof(uint64)) {
 				bot_holder_id = *reinterpret_cast<uint64*>(pack->pBuffer);
+				ZSList::Instance()->NoteBotHolder(bot_holder_id, zone_os_process_id, GetIP());
 			}
 
 			break;

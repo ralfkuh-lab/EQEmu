@@ -26,6 +26,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <map>
 #include <set>
 #include <vector>
 
@@ -44,6 +45,7 @@ public:
 	~ZSList();
 
 	void Init();
+	void NoteBotHolder(uint64 holder, uint32 pid, const std::string &ip);   // nU-orphanlock
 	bool IsZoneLocked(uint16 iZoneID);
 	bool SendPacket(ServerPacket *pack);
 	bool SendPacket(uint32 zoneid, ServerPacket *pack);
@@ -114,6 +116,8 @@ private:
 	std::unique_ptr<EQ::Timer> m_keepalive;
 	std::unique_ptr<EQ::Timer> m_orphan_sweep;   // nU-orphanlock
 	void SweepOrphanedBots(EQ::Timer *t);
+	std::map<uint64, uint32> m_holder_pid;   // zone holder id -> OS process id (zones on this host only)
+	bool m_warned_no_hello = false;
 	std::set<std::pair<uint32, uint64>> m_orphan_pending;   // (character, session) seen as orphan in the previous sweep
 
 	std::list<std::unique_ptr<ZoneServer>> zone_server_list;

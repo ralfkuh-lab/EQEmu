@@ -115,20 +115,23 @@ inline Status AcquireBot(Database& db, uint32_t origin_id, uint32_t controller_i
 // holder; its final save already succeeded) goes back to idle. Never touches a bot a zone holds.
 void CancelHandoffs(Database& db, uint32_t controller_id);
 
-// nU-orphanlock: a row `mode = 'bot'` that no live process can ever release. The World decides, because only it knows which zone
-// processes are alive (each says its HolderId() in ServerOP_BotHolderHello): (a) the holder is not among the live holders (its
-// zone crashed or ended without ReleaseBot), (b) a zoning handoff (holder 0, handoff_ready) whose controller is not in the world any
-// more and so can never claim it. A row held by a LIVE zone is an active bot and is never an orphan. The caller confirms an orphan
-// over two sweeps; ReleaseOrphan is a conditional UPDATE bound to the exact session + holder + handoff state it saw (a row that
-// changed in between is not touched) and leaves the death marker alone.
+// nU-orphanlock: a row that no live process can ever release. The World decides, because only it knows the zone processes: it
+// remembers every zone's HolderId() (ServerOP_BotHolderHello) with its OS process id and calls a holder DEAD only when that zone is
+// not connected AND its process is gone (same container; a zone that merely lost its world connection is alive and keeps its rows,
+// a holder the World never heard of is never dead). Orphans: (a) `mode = 'bot'` or `'client'` whose holder is dead, (b) a zoning
+// handoff of a bot (holder 0, handoff_ready) whose controller is not in the world any more and so can never claim it. A row held by a
+// live zone is an active bot/client. The caller confirms an orphan over two sweeps; ReleaseOrphan is a conditional UPDATE bound to the
+// exact mode + session + holder + handoff state it saw and leaves the death marker alone. NOT released: rows a zone holds on purpose
+// while it is alive (unsaved death, open XP shares) - they end with the zone process and are then released like any other.
 struct Orphan {
 	uint32_t character_id = 0;
+	std::string mode;
 	uint32_t controller_id = 0;
 	uint64_t session = 0;
 	uint64_t holder = 0;
 	bool handoff = false;
 };
-std::vector<Orphan> FindOrphans(Database& db, const std::set<uint64_t>& live_holders, const std::function<bool(uint32_t)>& controller_online);
+std::vector<Orphan> FindOrphans(Database& db, const std::set<uint64_t>& dead_holders, const std::function<bool(uint32_t)>& controller_online);
 bool ReleaseOrphan(Database& db, const Orphan& orphan);
 
 // The bot that holds the row has spawned after one of the ways back: the marker goes (only this session/holder, only exactly
