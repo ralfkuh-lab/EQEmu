@@ -2457,6 +2457,105 @@ bool Bot::AI_AddBotSpells(uint32 bot_spell_id) {
 		}
 	}
 
+	// nU-spellfallback (support 2026-11-17, TilluanX L44): a level-valid entry the origin does not have in its book is dropped by
+	// AddSpellToBotList (OriginAllowsSpell). Healing Water 44-50 replaces Greater Healing 29-43 and the druid's book has only the old
+	// one: the bot would lose that heal for 7 levels. So for every such blocked entry the best LOWER entry of the SAME TYPE that the
+	// origin does have takes its place. Slot = type + hp band (the list can hold several level-valid entries of one type with
+	// different bands: a quick heal and a big heal): a slot that already has an allowed level-valid spell needs no fallback, a
+	// blocked slot gets exactly one replacement - also when the type has other, weaker spells.
+	if (IsLinkedBot()) {
+		std::vector<const DBbotspells_entries_Struct*> all;
+		for (const auto& e : spell_list->entries) {
+			all.push_back(&e);
+		}
+
+		if (parentlist) {
+			for (const auto& e : parentlist->entries) {
+				all.push_back(&e);
+			}
+		}
+
+		// the hp band as the list builders above use it (bot_spell_settings override the entry)
+		const auto slot_of = [this](const DBbotspells_entries_Struct* e) {
+			const auto* s = GetBotSpellSetting(e->spellid);
+			return std::make_tuple(
+				static_cast<uint32>(e->type), static_cast<int>(s ? s->min_hp : e->min_hp), static_cast<int>(s ? s->max_hp : e->max_hp)
+			);
+		};
+
+		std::set<std::tuple<uint32, int, int>> served;
+		for (const auto& s : AIBot_spells) {
+			if (EQ::ValueWithin(GetLevel(), s.minlevel, s.maxlevel)) {
+				served.insert(std::make_tuple(s.type, static_cast<int>(s.min_hp), static_cast<int>(s.max_hp)));
+			}
+		}
+
+		for (const auto* blocked : all) {
+			if (
+				!blocked->spellid ||
+				!EQ::ValueWithin(GetLevel(), blocked->minlevel, blocked->maxlevel) ||
+				OriginAllowsSpell(blocked->spellid) ||
+				(!blocked->bucket_name.empty() && !blocked->bucket_value.empty() && !CheckDataBucket(blocked->bucket_name, blocked->bucket_value, blocked->bucket_comparison))
+			) {
+				continue;
+			}
+
+			const auto* blocked_setting = GetBotSpellSetting(blocked->spellid);
+			if (blocked_setting && !blocked_setting->is_enabled) {
+				continue;      // switched off on purpose: no replacement either
+			}
+
+			const auto slot = slot_of(blocked);
+			if (served.count(slot)) {
+				continue;
+			}
+
+			const DBbotspells_entries_Struct* best = nullptr;
+			for (const auto* c : all) {
+				if (
+					c->type != blocked->type ||
+					!c->spellid ||
+					c->maxlevel >= GetLevel() ||
+					!IsValidSpell(c->spellid) ||
+					!OriginAllowsSpell(c->spellid) ||
+					(!c->bucket_name.empty() && !c->bucket_value.empty() && !CheckDataBucket(c->bucket_name, c->bucket_value, c->bucket_comparison))
+				) {
+					continue;
+				}
+
+				const auto* cs = GetBotSpellSetting(c->spellid);
+				if (cs && !cs->is_enabled) {
+					continue;
+				}
+
+				if (!best || c->maxlevel > best->maxlevel || (c->maxlevel == best->maxlevel && c->minlevel > best->minlevel)) {
+					best = c;
+				}
+			}
+
+			if (!best) {
+				continue;
+			}
+
+			served.insert(slot);
+			const auto* bs = GetBotSpellSetting(best->spellid);
+			if (!bs && GetBotEnforceSpellSetting()) {
+				AddSpellToBotEnforceList(
+					best->priority, best->spellid, best->type, best->manacost, best->recast_delay, best->resist_adjust,
+					best->minlevel, best->maxlevel, best->min_hp, best->max_hp, best->bucket_name, best->bucket_value, best->bucket_comparison
+				);
+			} else {
+				AddSpellToBotList(
+					bs ? bs->priority : best->priority, best->spellid, best->type, best->manacost, best->recast_delay, best->resist_adjust,
+					best->minlevel, best->maxlevel, bs ? bs->min_hp : best->min_hp, bs ? bs->max_hp : best->max_hp,
+					best->bucket_name, best->bucket_value, best->bucket_comparison
+				);
+			}
+
+			LogAI("Linked bot [{}]: [{}] is not in the origin's book, fallback [{}]", GetCleanName(), spells[blocked->spellid].name, spells[best->spellid].name);
+		}
+	}
+
 	std::sort(AIBot_spells.begin(), AIBot_spells.end(), [](const BotSpells& a, const BotSpells& b) {
 		return a.priority > b.priority;
 	});
