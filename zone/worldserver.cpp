@@ -30,6 +30,7 @@
 #include "common/shared_tasks.h"
 #include "common/skill_caps.h"
 #include "zone/bot_command.h"
+#include "common/bot_origin_state.h"
 #include "zone/client.h"
 #include "zone/command.h"
 #include "zone/corpse.h"
@@ -168,6 +169,13 @@ void WorldServer::OnConnected() {
 		sci->process_id = 0;
 	}
 
+	SendPacket(pack);
+	safe_delete(pack);
+
+	// nU-orphanlock: tell the world which holder id this process writes into bot_origin_state, so it can tell a row of a dead zone
+	// from a row of a live one. Sent at every (re)connect; a world without the opcode ignores it.
+	pack = new ServerPacket(ServerOP_BotHolderHello, sizeof(uint64));
+	*reinterpret_cast<uint64*>(pack->pBuffer) = BotOriginState::HolderId();
 	SendPacket(pack);
 	safe_delete(pack);
 

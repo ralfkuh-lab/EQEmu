@@ -18,6 +18,7 @@
 #include "zonelist.h"
 
 #include "common/content/world_content_service.h"
+#include "common/bot_origin_state.h"
 #include "common/event_sub.h"
 #include "common/events/player_event_logs.h"
 #include "common/json/json.h"
@@ -52,6 +53,57 @@ ZSList::ZSList()
 	memset(pLockedZones, 0, sizeof(pLockedZones));
 
 	m_tick = std::make_unique<EQ::Timer>(5000, true, std::bind(&ZSList::OnTick, this, std::placeholders::_1));
+	m_orphan_sweep = std::make_unique<EQ::Timer>(30000, true, std::bind(&ZSList::SweepOrphanedBots, this, std::placeholders::_1));
+}
+
+// nU-orphanlock: a bot row whose holder is not a live zone process (and a handoff nobody can claim) is released. Two sweeps in a row
+// (30 s) must see the same row before it is touched; a zone that only lost its world connection says hello again when it reconnects.
+// With a connected zone that has not said hello yet (older binary, just connected) nothing is decided.
+void ZSList::SweepOrphanedBots(EQ::Timer *t)
+{
+	if (!BotOriginState::Enabled()) {
+		return;
+	}
+
+	std::set<uint64_t> live;
+	for (const auto &z : zone_server_list) {
+		if (!z->IsConnected()) {
+			continue;
+		}
+
+		if (!z->GetBotHolderId()) {
+			m_orphan_pending.clear();
+			return;
+		}
+
+		live.insert(z->GetBotHolderId());
+	}
+
+	const auto orphans = BotOriginState::FindOrphans(database, live, [](uint32_t id) {
+		return ClientList::Instance()->FindCLEByCharacterID(id) != nullptr;
+	});
+
+	std::set<std::pair<uint32, uint64>> now;
+	for (const auto &o : orphans) {
+		const auto key = std::make_pair(o.character_id, o.session);
+		now.insert(key);
+		if (!m_orphan_pending.count(key)) {
+			continue;
+		}
+
+		if (BotOriginState::ReleaseOrphan(database, o)) {
+			LogInfo(
+				"bot_origin_state: character [{}] was locked as a bot of controller [{}] by {} - released",
+				o.character_id,
+				o.controller_id,
+				o.holder ? fmt::format("a zone process that is gone (holder {})", o.holder) : std::string("a zoning handoff nobody can claim")
+			);
+		}
+
+		now.erase(key);
+	}
+
+	m_orphan_pending = now;
 }
 
 ZSList::~ZSList() {

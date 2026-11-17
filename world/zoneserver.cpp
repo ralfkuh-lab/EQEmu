@@ -689,6 +689,13 @@ void ZoneServer::HandleMessage(uint16 opcode, const EQ::Net::Packet &p) {
 
 			break;
 		}
+		case ServerOP_BotHolderHello: {
+			if (pack->size == sizeof(uint64)) {
+				bot_holder_id = *reinterpret_cast<uint64*>(pack->pBuffer);
+			}
+
+			break;
+		}
 		case ServerOP_SetLaunchName: {
 			if (pack->size != sizeof(LaunchName_Struct)) {
 				break;

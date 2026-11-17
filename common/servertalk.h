@@ -288,6 +288,7 @@
 #define ServerOP_WWSignal 0x4756
 #define ServerOP_WWSpell 0x4757
 #define ServerOP_WWTaskUpdate 0x4758
+#define ServerOP_BotHolderHello 0x4770	// zone -> world: this zone process' bot_origin_state holder id (nU-orphanlock)
 
 // player events
 #define ServerOP_QSSendQuery 0x5000

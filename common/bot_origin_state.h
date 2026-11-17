@@ -4,6 +4,7 @@
 #include <functional>
 #include <set>
 #include <string>
+#include <vector>
 
 class Database;
 
@@ -113,6 +114,22 @@ inline Status AcquireBot(Database& db, uint32_t origin_id, uint32_t controller_i
 // The controller's zone change was refused: every linked bot of that controller still waiting in a handoff (ready, no
 // holder; its final save already succeeded) goes back to idle. Never touches a bot a zone holds.
 void CancelHandoffs(Database& db, uint32_t controller_id);
+
+// nU-orphanlock: a row `mode = 'bot'` that no live process can ever release. The World decides, because only it knows which zone
+// processes are alive (each says its HolderId() in ServerOP_BotHolderHello): (a) the holder is not among the live holders (its
+// zone crashed or ended without ReleaseBot), (b) a zoning handoff (holder 0, handoff_ready) whose controller is not in the world any
+// more and so can never claim it. A row held by a LIVE zone is an active bot and is never an orphan. The caller confirms an orphan
+// over two sweeps; ReleaseOrphan is a conditional UPDATE bound to the exact session + holder + handoff state it saw (a row that
+// changed in between is not touched) and leaves the death marker alone.
+struct Orphan {
+	uint32_t character_id = 0;
+	uint32_t controller_id = 0;
+	uint64_t session = 0;
+	uint64_t holder = 0;
+	bool handoff = false;
+};
+std::vector<Orphan> FindOrphans(Database& db, const std::set<uint64_t>& live_holders, const std::function<bool(uint32_t)>& controller_online);
+bool ReleaseOrphan(Database& db, const Orphan& orphan);
 
 // The bot that holds the row has spawned after one of the ways back: the marker goes (only this session/holder, only exactly
 // this corpse). false = not confirmed, the bot must not go out.

@@ -79,8 +79,10 @@ public:
 	inline uint32		GetInstanceID() { return instance_id; }
 
 	inline uint32		GetZoneOSProcessID() { return zone_os_process_id; }
+	inline uint64		GetBotHolderId() const { return bot_holder_id; }   // nU-orphanlock: 0 until the zone said hello
 
 private:
+	uint64	bot_holder_id = 0;
 	std::shared_ptr<EQ::Net::ServertalkServerConnection> tcpc;
 	std::unique_ptr<EQ::Timer> boot_timer_obj;
 

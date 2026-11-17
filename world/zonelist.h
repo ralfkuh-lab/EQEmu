@@ -26,6 +26,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <vector>
 
 class WorldTCPConnection;
@@ -111,6 +112,9 @@ private:
 	std::deque<uint16> m_ports_free;
 	std::unique_ptr<EQ::Timer> m_tick;
 	std::unique_ptr<EQ::Timer> m_keepalive;
+	std::unique_ptr<EQ::Timer> m_orphan_sweep;   // nU-orphanlock
+	void SweepOrphanedBots(EQ::Timer *t);
+	std::set<std::pair<uint32, uint64>> m_orphan_pending;   // (character, session) seen as orphan in the previous sweep
 
 	std::list<std::unique_ptr<ZoneServer>> zone_server_list;
 };
