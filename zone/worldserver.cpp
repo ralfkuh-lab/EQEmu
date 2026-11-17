@@ -4614,6 +4614,14 @@ void WorldServer::ProcessReload(const ServerReload::Request& request)
 			for (auto &e: entity_list.GetNPCList()) {
 				e.second->ReloadSpells();
 			}
+
+			// nU-reloadbotspells: the zone process keeps the bot spell lists (bot_spells_entries, per class) in bot_spells_cache until it is
+			// emptied (support 2026-11-17: a stale cache of a long-running zone left the necromancers without their nuke). Empty it and let every
+			// spawned bot rebuild its list from the fresh rows, so a change to the lists takes effect in all running zones without a restart.
+			content_db.ClearBotSpells();
+			for (auto &e: entity_list.GetBotList()) {
+				e.second->AI_AddBotSpells(e.second->GetBotSpellID());
+			}
 			break;
 
 		case ServerReload::Type::PerlExportSettings:
