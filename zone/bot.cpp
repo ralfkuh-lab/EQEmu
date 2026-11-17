@@ -2972,10 +2972,18 @@ void Bot::AI_Process()
 				.melee_distance         = melee_distance,
 				.melee_distance_max     = melee_distance_max,
 				.behind_mob             = behind_mob,
-				.front_mob              = front_mob
+				.front_mob              = front_mob,
+				.leash_distance         = leash_distance
 			};
 
 			if (DoCombatPositioning(cpi) && IsMoving()) {
+				return;
+			}
+
+			// ds-loskeep: a bot that cannot see its target keeps it and walks at it (IsValidTarget), but it does not
+			// cast at it or hit it through the wall in the same tick - it waits for the line of sight the walk
+			// re-establishes. Bots that need no line of sight (pure healers, PBAE) are not held up.
+			if (RuleB(Bots, PursueForLineOfSight) && HasRequiredLoSForPositioning(tar)) {
 				return;
 			}
 
@@ -3729,7 +3737,16 @@ bool Bot::IsValidTarget(
 
 	SetHasLoS(DoLosChecks(tar));
 
+	if (HasLoS()) {
+		m_lost_sight_report_timer.Disable(); // ds-loskeep: the sight is back - a later episode reports again
+	}
+
 	bool invalid_target_state = false;
+
+	// ds-loskeep: only a bot that is allowed to walk for it keeps a target it cannot see (see the LoS term below).
+	// A bot that has to keep its spot - ^guard (a temp camp of a crawl) or ^hold - keeps the old behaviour: it drops
+	// the target and takes the next hater it can see instead of waiting for one around the corner.
+	bool may_pursue_for_los = RuleB(Bots, PursueForLineOfSight) && !GetGuardFlag() && !GetHoldFlag();
 
 	if (HOLDING ||
 		!tar->IsNPC() ||
@@ -3737,7 +3754,12 @@ bool Bot::IsValidTarget(
 		(!Charmed() && tar->GetUltimateOwner()->IsOfClientBotMerc()) ||
 		lo_distance > leash_distance ||
 		tar_distance > leash_distance ||
-		(!GetAttackingFlag() && !HasLoS()) ||
+		// ds-loskeep: no line of sight is no reason to drop the target any more (support 2026-11-17, owner: "if they
+		// do not have it in line of sight they have to run at it until they can cast"). A bot that may walk keeps it and
+		// the positioning (DoCombatPositioning -> PlotBotPositionAroundTarget, or the pursuit at the target itself when
+		// no spot around it has the sight) walks it into sight; the leash rules above and the flags below still end a
+		// target that cannot be reached. Rule off (or a bot on ^guard/^hold): the old drop.
+		(!GetAttackingFlag() && !HasLoS() && !may_pursue_for_los) ||
 		!IsAttackAllowed(tar)
 	) {
 		invalid_target_state = true;
@@ -12926,7 +12948,8 @@ bool Bot::DoCombatPositioning(const CombatPositioningInput& input)
 {
 	bool adjustment_needed          = false;
 	bool is_too_close               = input.tar_distance < input.melee_distance_min;
-	bool los_adjust                 = !HasRequiredLoSForPositioning(input.tar);
+	bool los_adjust                 = !HasRequiredLoSForPositioning(input.tar) &&
+		!GetGuardFlag(); // ds-loskeep: a bot on ^guard keeps its spot (the temp camps of a crawl hold the group there)
 	bool behind_mob_set             = !input.stop_melee_level &&
 		!IsBotRanged() &&
 		GetBehindMob();	// Don't want casters or ranged to find positions behind the target.
@@ -13021,6 +13044,28 @@ bool Bot::DoCombatPositioning(const CombatPositioningInput& input)
 
 	if (!adjustment_needed && IsMoving()) {
 		StopMoving();
+	}
+
+	// ds-loskeep: the line of sight is missing, nothing around the target has it (PlotBotPositionAroundTarget found
+	// none, e.g. a target behind a corner of a winding dungeon corridor) and this bot may move: walk at the target
+	// itself until it comes into view. Nothing is counted here - a target that cannot be reached is ended by the leash
+	// rules, not by a try limit. A guard bot never gets here (los_adjust is off above) and ^hold never reaches this
+	// function at all (AI_Process returns on HOLDING).
+	if (RuleB(Bots, PursueForLineOfSight) && los_adjust && !IsMoving()) {
+		TryPursueTarget(input.leash_distance);
+
+		// Soft report only (architect 2026-11-17): one log line per episode after 5 s of walking without sight,
+		// nothing that gives up on the target.
+		if (!m_lost_sight_report_timer.Enabled()) {
+			m_lost_sight_report_timer.Start(5000);
+		}
+		else if (m_lost_sight_report_timer.Check(false)) {
+			m_lost_sight_report_timer.Disable();
+			LogAI(
+				"[{}] has been walking at [{}] for more than 5 s without line of sight (still pursuing, the leash ends it)",
+				GetCleanName(), input.tar->GetCleanName()
+			);
+		}
 	}
 
 	return adjustment_needed;

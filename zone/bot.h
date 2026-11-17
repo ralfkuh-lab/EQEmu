@@ -1252,6 +1252,7 @@ private:
 	Timer m_auto_save_timer;
 
 	Timer m_combat_jitter_timer;
+	Timer m_lost_sight_report_timer; // ds-loskeep: one soft log line per episode of walking at a target without line of sight
 
 	bool m_dirtyautohaters;
 	bool m_guard_flag;

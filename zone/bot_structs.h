@@ -172,6 +172,7 @@ struct CombatPositioningInput {
 	float	melee_distance_max;
 	bool	behind_mob;
 	bool	front_mob;
+	float	leash_distance;	// squared leash rule value, as the AI process read it (used by the LoS pursuit)
 };
 
 struct FindPositionInput {
