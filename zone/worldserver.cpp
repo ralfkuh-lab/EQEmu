@@ -4620,7 +4620,10 @@ void WorldServer::ProcessReload(const ServerReload::Request& request)
 			// spawned bot rebuild its list from the fresh rows, so a change to the lists takes effect in all running zones without a restart.
 			content_db.ClearBotSpells();
 			for (auto &e: entity_list.GetBotList()) {
-				e.second->AI_AddBotSpells(e.second->GetBotSpellID());
+				// false = the list could not be read (e.g. database not answering): that bot has no spells until its next spawn or level change
+				if (!e.second->AI_AddBotSpells(e.second->GetBotSpellID())) {
+					LogError("Reload [NPC Spells]: bot [{}] could not rebuild its spell list (list [{}]); it casts nothing until it is spawned again", e.second->GetCleanName(), e.second->GetBotSpellID());
+				}
 			}
 			break;
 
