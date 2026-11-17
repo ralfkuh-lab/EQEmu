@@ -2471,7 +2471,9 @@ bool Bot::AI_AddBotSpells(uint32 bot_spell_id) {
 
 		if (parentlist) {
 			for (const auto& e : parentlist->entries) {
-				all.push_back(&e);
+				if (!IsSpellInBotList(spell_list, e.spellid)) {   // a parent entry the child list overrides is not used (as above)
+					all.push_back(&e);
+				}
 			}
 		}
 
@@ -2484,15 +2486,20 @@ bool Bot::AI_AddBotSpells(uint32 bot_spell_id) {
 		};
 
 		std::set<std::tuple<uint32, int, int>> served;
-		for (const auto& s : AIBot_spells) {
-			if (EQ::ValueWithin(GetLevel(), s.minlevel, s.maxlevel)) {
-				served.insert(std::make_tuple(s.type, static_cast<int>(s.min_hp), static_cast<int>(s.max_hp)));
+		std::set<uint16> used;   // spells already in the list or taken as a replacement: never twice
+		for (const auto* list : {&AIBot_spells, &AIBot_spells_enforced}) {
+			for (const auto& s : *list) {
+				used.insert(s.spellid);
+				if (EQ::ValueWithin(GetLevel(), s.minlevel, s.maxlevel)) {
+					served.insert(std::make_tuple(s.type, static_cast<int>(s.min_hp), static_cast<int>(s.max_hp)));
+				}
 			}
 		}
 
 		for (const auto* blocked : all) {
 			if (
 				!blocked->spellid ||
+				!IsValidSpell(blocked->spellid) ||
 				!EQ::ValueWithin(GetLevel(), blocked->minlevel, blocked->maxlevel) ||
 				OriginAllowsSpell(blocked->spellid) ||
 				(!blocked->bucket_name.empty() && !blocked->bucket_value.empty() && !CheckDataBucket(blocked->bucket_name, blocked->bucket_value, blocked->bucket_comparison))
@@ -2515,6 +2522,8 @@ bool Bot::AI_AddBotSpells(uint32 bot_spell_id) {
 				if (
 					c->type != blocked->type ||
 					!c->spellid ||
+					used.count(c->spellid) ||
+					slot_of(c) != slot ||
 					c->maxlevel >= GetLevel() ||
 					!IsValidSpell(c->spellid) ||
 					!OriginAllowsSpell(c->spellid) ||
@@ -2538,6 +2547,7 @@ bool Bot::AI_AddBotSpells(uint32 bot_spell_id) {
 			}
 
 			served.insert(slot);
+			used.insert(best->spellid);
 			const auto* bs = GetBotSpellSetting(best->spellid);
 			if (!bs && GetBotEnforceSpellSetting()) {
 				AddSpellToBotEnforceList(
