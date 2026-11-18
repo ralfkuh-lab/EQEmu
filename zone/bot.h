@@ -1149,6 +1149,26 @@ public:
 	bool DoCombatPositioning(const CombatPositioningInput& input);
 	void RunToGoalWithJitter(glm::vec3 Goal);
 	bool RequiresLoSForPositioning();
+	// ds-loskeep-heal (architect 2026-11-18): the cached LoS flag belongs to the ATTACK target. A beneficial cast must judge
+	// the sight to ITS target; this scoped override sets the flag for that check and puts the old value back on EVERY exit,
+	// so the rest of the tick still sees the attack target's sight (otherwise the melee path believes in a sight it does not
+	// have and stops walking after the mob - the very bug this patch fixes).
+	class LosScopedOverride {
+	public:
+		LosScopedOverride(Bot* bot, bool los) : m_bot(bot), m_saved(bot->HasLoS()) { m_bot->SetHasLoS(los); }
+		~LosScopedOverride() { m_bot->SetHasLoS(m_saved); }
+		LosScopedOverride(const LosScopedOverride&) = delete;
+		LosScopedOverride& operator=(const LosScopedOverride&) = delete;
+	private:
+		Bot* m_bot;
+		bool m_saved;
+	};
+
+	// ds-loskeep: the ONE place that says whether this bot may walk for a line of sight (rule, and not on guard/hold: the
+	// temp camps of a crawl keep the group in place). Used for the attack target and for a member that needs a heal/buff.
+	bool MayPursueForLineOfSight() const {
+		return RuleB(Bots, PursueForLineOfSight) && !GetGuardFlag() && !GetHoldFlag();
+	}
 	bool HasRequiredLoSForPositioning(Mob* tar);
 
 	// Try Combat Methods

@@ -3746,7 +3746,7 @@ bool Bot::IsValidTarget(
 	// ds-loskeep: only a bot that is allowed to walk for it keeps a target it cannot see (see the LoS term below).
 	// A bot that has to keep its spot - ^guard (a temp camp of a crawl) or ^hold - keeps the old behaviour: it drops
 	// the target and takes the next hater it can see instead of waiting for one around the corner.
-	bool may_pursue_for_los = RuleB(Bots, PursueForLineOfSight) && !GetGuardFlag() && !GetHoldFlag();
+	const bool may_pursue_for_los = MayPursueForLineOfSight();
 
 	if (HOLDING ||
 		!tar->IsNPC() ||
@@ -8273,7 +8273,26 @@ bool Bot::AttemptCloseBeneficialSpells(uint16 spell_type) {
 			}
 		}
 
-		result = AttemptAICastSpell(spell_type, tar);
+		// ds-loskeep-heal (owner 2026-11-18: "die Bots haben keine Sicht und heilen deswegen nicht"): the sight a beneficial
+		// spell needs is the sight to the MEMBER, not the sight to the attack target - a tank around the corner blocked every
+		// heal although the healer could see the member. The scoped override sets the flag for THIS check only and restores
+		// the attack target's sight on every exit (architect 2026-11-18).
+		if (RuleB(Bots, PursueForLineOfSight)) {   // ds-loskeep-heal: with the rule off this block is skipped and the old call below runs
+			LosScopedOverride los(this, DoLosChecks(tar));
+
+			result = AttemptAICastSpell(spell_type, tar);
+
+			// still out of sight and this bot may walk (rule on, not on ^guard/^hold): go to the member, the next tick heals.
+			// A guarding healer keeps its spot and only heals what it sees (architect 2026-11-17: the temp camps hold the group).
+			if (!result && HasRequiredLoSForPositioning(tar) && MayPursueForLineOfSight() && !IsMoving()) {
+				LogAIDetail("[{}] has no line of sight to [{}] for [{}] - walking into sight", GetCleanName(), tar->GetCleanName(), GetSpellTypeNameByID(spell_type));
+				RunToGoalWithJitter(tar->GetPosition());
+				return false;
+			}
+		}   // the attack target's sight is back here (or never left: rule off)
+		else {
+			result = AttemptAICastSpell(spell_type, tar);   // rule off: the call as it was before this patch
+		}
 
 		if (!result) {
 			if (tar->HasPet()) {
@@ -8293,7 +8312,13 @@ bool Bot::AttemptCloseBeneficialSpells(uint16 spell_type) {
 							tar->GetOwner()->IsOfClientBot()
 						)
 					) {
+						if (RuleB(Bots, PursueForLineOfSight)) {
+						LosScopedOverride los_pet(this, DoLosChecks(tar));
 						result = AttemptAICastSpell(spell_type, tar);
+					}
+					else {
+						result = AttemptAICastSpell(spell_type, tar);   // rule off: the old call
+					}
 					}
 				}
 			}
@@ -12953,8 +12978,10 @@ bool Bot::DoCombatPositioning(const CombatPositioningInput& input)
 {
 	bool adjustment_needed          = false;
 	bool is_too_close               = input.tar_distance < input.melee_distance_min;
+	// ds-loskeep: a bot on ^guard keeps its spot (the temp camps of a crawl hold the group there) - but ONLY with the rule on:
+	// with Bots:PursueForLineOfSight off this expression is exactly the old one, so "rule off" is the code of the day before.
 	bool los_adjust                 = !HasRequiredLoSForPositioning(input.tar) &&
-		!GetGuardFlag(); // ds-loskeep: a bot on ^guard keeps its spot (the temp camps of a crawl hold the group there)
+		(!RuleB(Bots, PursueForLineOfSight) || !GetGuardFlag());
 	bool behind_mob_set             = !input.stop_melee_level &&
 		!IsBotRanged() &&
 		GetBehindMob();	// Don't want casters or ranged to find positions behind the target.
