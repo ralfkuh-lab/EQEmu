@@ -2980,12 +2980,11 @@ void Bot::AI_Process()
 				return;
 			}
 
-			// ds-loskeep: a bot that cannot see its target keeps it and walks at it (IsValidTarget), but it does not
-			// cast at it or hit it through the wall in the same tick - it waits for the line of sight the walk
-			// re-establishes. Bots that need no line of sight (pure healers, PBAE) are not held up.
-			if (RuleB(Bots, PursueForLineOfSight) && HasRequiredLoSForPositioning(tar)) {
-				return;
-			}
+			// ds-loskeep / opus-los: a bot that cannot see its target keeps it and walks at it (IsValidTarget), but it does not hit
+			// it through the wall. The cast check stays open (a detrimental spell checks its own sight, a heal the member's); with
+			// the rule off `sees_target` is always true, the code of the day before. (The first form of this gate was inverted: it
+			// returned when the bot SAW its target, so with the rule on no bot with sight cast or hit - opus-los trace 2026-11-18.)
+			const bool sees_target = !RuleB(Bots, PursueForLineOfSight) || HasRequiredLoSForPositioning(tar);
 
 			if (!IsSitting() && !IsFacingMob(tar)) {
 				FaceTarget(tar);
@@ -2996,7 +2995,10 @@ void Bot::AI_Process()
 				return;
 			}
 
-			if (
+			if (!sees_target) {
+				// no melee or ranged attack through the wall
+			}
+			else if (
 				!tar->GetSpecialAbility(SpecialAbility::RangedAttackImmunity) &&
 				IsBotRanged() &&
 				ranged_timer.Check(false)
@@ -3044,9 +3046,19 @@ void Bot::AI_Process()
 
 // ENGAGED NOT AT COMBAT RANGE
 
+		else if (!other_bot_pulling && RuleB(Bots, PursueForLineOfSight) && GUARDING) {
+			// opus-los (owner 2026-11-18: "Bots auf guard/hold bleiben stehen"): an ^attack order sets the attacking flag, which keeps
+			// even a target out of sight and out of range, and this branch then walked the guard bot after it (TryPursueTarget has no
+			// guard check; live in the teststack: 180 units out of the camp, rule on AND off). With the rule on a guard bot stays and
+			// casts what it can from its spot - the heals for the group above all. (^hold never gets here: AI_Process returns on it.)
+			if (AI_HasSpells()) {
+				AI_EngagedCastCheck();
+			}
+		}
 		else if (!other_bot_pulling && !TryPursueTarget(leash_distance)) {
 			return;
 		}
+
 
 // End not in combat range
 		if (bot_owner->GetBotPulling() && HasPet()) {
@@ -3746,7 +3758,7 @@ bool Bot::IsValidTarget(
 	// ds-loskeep: only a bot that is allowed to walk for it keeps a target it cannot see (see the LoS term below).
 	// A bot that has to keep its spot - ^guard (a temp camp of a crawl) or ^hold - keeps the old behaviour: it drops
 	// the target and takes the next hater it can see instead of waiting for one around the corner.
-	const bool may_pursue_for_los = MayPursueForLineOfSight();
+	const bool may_pursue_for_los = MayPursueForLineOfSight() && (HasLoS() || MayPursueForLineOfSightTo(tar));
 
 	if (HOLDING ||
 		!tar->IsNPC() ||
@@ -8284,9 +8296,20 @@ bool Bot::AttemptCloseBeneficialSpells(uint16 spell_type) {
 
 			// still out of sight and this bot may walk (rule on, not on ^guard/^hold): go to the member, the next tick heals.
 			// A guarding healer keeps its spot and only heals what it sees (architect 2026-11-17: the temp camps hold the group).
-			if (!result && HasRequiredLoSForPositioning(tar) && MayPursueForLineOfSight() && !IsMoving()) {
+			// opus-los: the first form walked when the healer SAW the member (inverted, like the gate in the tick) and after ANY failed
+			// beneficial cast (a buff that is already on, a member at full health): the bot walked from member to member - the "casters
+			// run in circles" of the live rule-on window. Now: a heal, no sight to the member, the member needs it by this bot's own
+			// threshold (the PrecastChecks term), and the walk pulls nothing.
+			if (
+				!result &&
+				!IsMoving() &&
+				IsHealBotSpellType(spell_type) &&
+				!HasLoS() &&
+				EQ::ValueWithin(GetHPRatioForSpellType(spell_type, tar), GetUltimateSpellTypeMinThreshold(spell_type, tar), GetUltimateSpellTypeMaxThreshold(spell_type, tar)) &&
+				MayPursueForLineOfSightTo(tar)
+			) {
 				LogAIDetail("[{}] has no line of sight to [{}] for [{}] - walking into sight", GetCleanName(), tar->GetCleanName(), GetSpellTypeNameByID(spell_type));
-				RunToGoalWithJitter(tar->GetPosition());
+				RunTo(tar->GetX(), tar->GetY(), tar->GetZ());
 				return false;
 			}
 		}   // the attack target's sight is back here (or never left: rule off)
@@ -12994,7 +13017,7 @@ bool Bot::DoCombatPositioning(const CombatPositioningInput& input)
 	// the owner sentence "they have to run at it until they can cast". The first tick WITH sight does not enter here: the
 	// caller then continues normally, stops the walk (nothing needed -> StopMoving below) and casts from where it stands.
 	// A bot on ^guard/^hold never gets here (MayPursueForLineOfSight), and with the rule off nothing changes.
-	if (RuleB(Bots, PursueForLineOfSight) && MayPursueForLineOfSight() && !HasRequiredLoSForPositioning(input.tar)) {
+	if (RuleB(Bots, PursueForLineOfSight) && !HasRequiredLoSForPositioning(input.tar) && MayPursueForLineOfSightTo(input.tar)) {
 		if (!IsMoving()) {
 			TryPursueTarget(input.leash_distance);
 		}
@@ -13194,6 +13217,54 @@ bool Bot::RequiresLoSForPositioning() {
 		if (!GetSpellTypeHold(i)) {
 			return true;
 		}
+	}
+
+	return false;
+}
+
+bool Bot::LosWalkWouldPull(const glm::vec4& goal, Mob* fight_target) {
+	const glm::vec2 a(GetX(), GetY());
+	const glm::vec2 ab = glm::vec2(goal.x, goal.y) - a;
+	const float len2 = glm::dot(ab, ab);
+
+	for (const auto& e : entity_list.GetNPCList()) {
+		NPC* n = e.second;
+
+		if (!n || n == fight_target || n->IsBot() || n->GetOwner() || n->IsEngaged() || n->GetHP() <= 0) {
+			continue;
+		}
+
+		const float range = n->GetAggroRange();
+
+		if (range <= 0.0f) {
+			continue;
+		}
+
+		const glm::vec2 p(n->GetX(), n->GetY());
+		const float t = len2 > 0.0f ? std::clamp(glm::dot(p - a, ab) / len2, 0.0f, 1.0f) : 0.0f;
+
+		if (glm::distance(p, a + t * ab) > range || std::abs(n->GetZ() - (GetZ() + t * (goal.z - GetZ()))) > range) {
+			continue;
+		}
+
+		// CheckWillAggro's terms: hostile faction (or undead), and a level that aggroes
+		const bool undead  = n->GetBodyType() == BodyType::Undead;
+		const auto faction = GetReverseFactionCon(n);
+
+		if (!undead && faction != FACTION_SCOWLS && faction != FACTION_THREATENINGLY) {
+			continue;
+		}
+
+		if (
+			!undead &&
+			!(RuleB(Aggro, UseLevelAggro) && n->GetLevel() >= RuleI(Aggro, MinAggroLevel)) &&
+			GetLevelCon(n->GetLevel()) == ConsiderColor::Gray
+		) {
+			continue;
+		}
+
+		LogAIDetail("[{}] does not walk for a line of sight: [{}] would aggro on the way", GetCleanName(), n->GetCleanName());
+		return true;
 	}
 
 	return false;

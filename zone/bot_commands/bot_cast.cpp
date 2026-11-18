@@ -357,7 +357,9 @@ void bot_command_cast(Client* c, const Seperator* sep)
 		}
 	}
 
-	if (!aa_type && !by_spell_id) {
+	// opus-los: the target checks need a target - a pet summon or an escape is allowed without one (above), and a typed
+	// `^cast pet` with no target crashed the zone here (tar->IsNPC() on nullptr, teststack 2026-11-18, gdb backtrace)
+	if (!aa_type && !by_spell_id && tar) {
 		if (IsPetBotSpellType(spell_type) && !tar->IsPet()) {
 			c->Message(
 				Chat::Yellow,

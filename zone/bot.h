@@ -1170,6 +1170,12 @@ public:
 		return RuleB(Bots, PursueForLineOfSight) && !GetGuardFlag() && !GetHoldFlag();
 	}
 	bool HasRequiredLoSForPositioning(Mob* tar);
+	// opus-los: the straight walk from here to `goal` (the way TryPursueTarget/RunTo walk it) passes through the aggro range of an
+	// NPC that is not in this fight and would aggro this bot (CheckWillAggro's faction/level terms): walking for a line of sight must
+	// not pull (owner 2026-11-18: "kein Laufen in fremde Mobs"). `fight_target` (the mob the walk is for) does not count.
+	bool LosWalkWouldPull(const glm::vec4& goal, Mob* fight_target);
+	// the ONE answer to "may this bot walk to get a line of sight to `tar`": the rule, not on ^guard/^hold, and the walk pulls nothing
+	bool MayPursueForLineOfSightTo(Mob* tar) { return MayPursueForLineOfSight() && tar && !LosWalkWouldPull(tar->GetPosition(), tar); }
 
 	// Try Combat Methods
 	bool TryEvade(Mob* tar);
