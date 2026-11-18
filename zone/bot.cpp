@@ -3767,6 +3767,11 @@ bool Bot::IsValidTarget(
 
 	if (invalid_target_state) {
 		// Normally, we wouldn't want to do this without class checks..but, too many issues can arise if we let enchanter animation pets run rampant
+		// ds-loskeep (support 2026-11-18, owner: "Pets greifen nicht an"): this block also drops the PET's target, and that is why a
+		// pet stops fighting when only the BOT loses the line of sight - a pet does not need its owner's sight. With
+		// Bots:PursueForLineOfSight on and a bot that may walk, a missing sight no longer reaches this block at all (the LoS term
+		// above), so the pet keeps its target and the bot walks into sight; the reset stays for what really ends a target
+		// (leash, mezzed target, holding, another owner's pet).
 		if (HasPet()) {
 			GetPet()->RemoveFromHateList(tar);
 			GetPet()->RemoveFromRampageList(tar);
