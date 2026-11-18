@@ -280,10 +280,6 @@ bool Bot::BotCastMez(Mob* tar, uint8 bot_class, BotSpell& bot_spell, uint16 spel
 			continue;
 		}
 
-		if (BotRequiresLoSToCast(spell_type, s.SpellId) && !HasLoS()) {
-			continue;
-		}
-
 		if (!IsCommandedSpell()) {
 			Mob* add_mob = GetFirstIncomingMobToMez(this, s.SpellId, spell_type, IsAEBotSpellType(spell_type));
 
@@ -294,28 +290,69 @@ bool Bot::BotCastMez(Mob* tar, uint8 bot_class, BotSpell& bot_spell, uint16 spel
 			tar = add_mob;
 		}
 
-		if (AIDoSpellCast(s.SpellIndex, tar, s.ManaCost)) {
-			if (BotSpellTypeUsesTargetSettings(spell_type)) {
-				SetCastedSpellType(UINT16_MAX);
+		// ds-bard (support 2026-11-18, owner: "der Barde soll vernuenftig mezzen"): the sight check used the cached flag of the
+		// ATTACK target, although IsValidMezTarget already judged the ADD's sight (DoLosChecks(npc)). A bot without sight of the
+		// main mob therefore never mezzes an add standing right in front of it - and with the main mob visible a mez through a
+		// wall was possible. The scoped override judges the ADD and restores the attack target's sight on every exit.
+		if (RuleB(Bots, PursueForLineOfSight)) {
+			LosScopedOverride los(this, DoLosChecks(tar));
 
-				if (!IsCommandedSpell()) {
-					SetBotSpellRecastTimer(spell_type, tar, true);
+			if (BotRequiresLoSToCast(spell_type, s.SpellId) && !HasLoS()) {
+				continue;
+			}
+
+			if (AIDoSpellCast(s.SpellIndex, tar, s.ManaCost)) {
+				if (BotSpellTypeUsesTargetSettings(spell_type)) {
+					SetCastedSpellType(UINT16_MAX);
+
+					if (!IsCommandedSpell()) {
+						SetBotSpellRecastTimer(spell_type, tar, true);
+					}
 				}
+				else {
+					SetCastedSpellType(spell_type);
+				}
+
+				RaidGroupSay(
+					fmt::format(
+						"Casting {} [{}] on {}.",
+						GetSpellName(s.SpellId),
+						GetSpellTypeNameByID(spell_type),
+						(tar == this ? "myself" : tar->GetCleanName())
+					).c_str()
+				);
+
+				return true;
 			}
-			else {
-				SetCastedSpellType(spell_type);
+		}
+		else {   // rule off: the old gate and the old call, unchanged
+			if (BotRequiresLoSToCast(spell_type, s.SpellId) && !HasLoS()) {
+				continue;
 			}
 
-			RaidGroupSay(
-				fmt::format(
-					"Casting {} [{}] on {}.",
-					GetSpellName(s.SpellId),
-					GetSpellTypeNameByID(spell_type),
-					(tar == this ? "myself" : tar->GetCleanName())
-				).c_str()
-			);
+			if (AIDoSpellCast(s.SpellIndex, tar, s.ManaCost)) {
+				if (BotSpellTypeUsesTargetSettings(spell_type)) {
+					SetCastedSpellType(UINT16_MAX);
 
-			return true;
+					if (!IsCommandedSpell()) {
+						SetBotSpellRecastTimer(spell_type, tar, true);
+					}
+				}
+				else {
+					SetCastedSpellType(spell_type);
+				}
+
+				RaidGroupSay(
+					fmt::format(
+						"Casting {} [{}] on {}.",
+						GetSpellName(s.SpellId),
+						GetSpellTypeNameByID(spell_type),
+						(tar == this ? "myself" : tar->GetCleanName())
+					).c_str()
+				);
+
+				return true;
+			}
 		}
 	}
 
