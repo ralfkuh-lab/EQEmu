@@ -449,7 +449,15 @@ bool Bot::BotCastPet(Mob* tar, uint8 bot_class, BotSpell& bot_spell, uint16 spel
 		return false;
 	}
 
-	if (BotRequiresLoSToCast(spell_type, bot_spell.SpellId) && !HasLoS()) {
+	// ds-pet (architect 2026-11-18): a pet summon is a SELF cast (BotSpellTypeRequiresTarget(Pet) is false, the target is often
+	// nullptr) - it does not need the sight to the attack target, and the cached flag HasLoS() belongs to that attack target.
+	// With the rule on the sight is judged against the cast's own target (self: always visible); with the rule off the cached
+	// flag stays exactly as before, so 'rule off' is the code of the day before.
+	const bool pet_sight = RuleB(Bots, PursueForLineOfSight)
+		? (!tar || tar == this || DoLosChecks(tar))
+		: HasLoS();
+
+	if (BotRequiresLoSToCast(spell_type, bot_spell.SpellId) && !pet_sight) {
 		return false;
 	}
 
