@@ -12978,16 +12978,42 @@ bool Bot::DoCombatPositioning(const CombatPositioningInput& input)
 {
 	bool adjustment_needed          = false;
 	bool is_too_close               = input.tar_distance < input.melee_distance_min;
-	// ds-loskeep: a bot on ^guard keeps its spot (the temp camps of a crawl hold the group there) - but ONLY with the rule on:
-	// with Bots:PursueForLineOfSight off this expression is exactly the old one, so "rule off" is the code of the day before.
-	bool los_adjust                 = !HasRequiredLoSForPositioning(input.tar) &&
-		(!RuleB(Bots, PursueForLineOfSight) || !GetGuardFlag());
+	// ds-loskeep: with the rule ON a missing line of sight is handled by the straight pursuit below (owner: "they have to run
+	// at it until they can cast"), NOT by the ring plot: re-plotting a random point every jitter cycle kept casters walking
+	// instead of casting (architect 2026-11-18). With the rule OFF this expression is exactly the old one, so "rule off" is
+	// the code of the day before.
+	bool los_adjust                 = !RuleB(Bots, PursueForLineOfSight) && !HasRequiredLoSForPositioning(input.tar);
 	bool behind_mob_set             = !input.stop_melee_level &&
 		!IsBotRanged() &&
 		GetBehindMob();	// Don't want casters or ranged to find positions behind the target.
 	bool adjustment_allowed         = !IsMoving() &&
 		m_combat_jitter_timer.Check() &&
 		(!spellend_timer.Enabled() || GetClass() == Class::Bard);
+
+	// ds-loskeep: rule ON and no line of sight -> walk STRAIGHT at the target itself (no ring point, no re-rolling), which is
+	// the owner sentence "they have to run at it until they can cast". The first tick WITH sight does not enter here: the
+	// caller then continues normally, stops the walk (nothing needed -> StopMoving below) and casts from where it stands.
+	// A bot on ^guard/^hold never gets here (MayPursueForLineOfSight), and with the rule off nothing changes.
+	if (RuleB(Bots, PursueForLineOfSight) && MayPursueForLineOfSight() && !HasRequiredLoSForPositioning(input.tar)) {
+		if (!IsMoving()) {
+			TryPursueTarget(input.leash_distance);
+		}
+
+		// Soft report only (architect 2026-11-17): one log line per episode after 5 s of walking without sight, nothing
+		// that gives up on the target - the leash ends it.
+		if (!m_lost_sight_report_timer.Enabled()) {
+			m_lost_sight_report_timer.Start(5000);
+		}
+		else if (m_lost_sight_report_timer.Check(false)) {
+			m_lost_sight_report_timer.Disable();
+			LogAI(
+				"[{}] has been walking at [{}] for more than 5 s without line of sight (still pursuing, the leash ends it)",
+				GetCleanName(), input.tar->GetCleanName()
+			);
+		}
+
+		return true;
+	}
 
 
 	if (!IsMoving() && !IsSitting() && !IsFacingMob(input.tar)) {
@@ -13076,28 +13102,6 @@ bool Bot::DoCombatPositioning(const CombatPositioningInput& input)
 
 	if (!adjustment_needed && IsMoving()) {
 		StopMoving();
-	}
-
-	// ds-loskeep: the line of sight is missing, nothing around the target has it (PlotBotPositionAroundTarget found
-	// none, e.g. a target behind a corner of a winding dungeon corridor) and this bot may move: walk at the target
-	// itself until it comes into view. Nothing is counted here - a target that cannot be reached is ended by the leash
-	// rules, not by a try limit. A guard bot never gets here (los_adjust is off above) and ^hold never reaches this
-	// function at all (AI_Process returns on HOLDING).
-	if (RuleB(Bots, PursueForLineOfSight) && los_adjust && !IsMoving()) {
-		TryPursueTarget(input.leash_distance);
-
-		// Soft report only (architect 2026-11-17): one log line per episode after 5 s of walking without sight,
-		// nothing that gives up on the target.
-		if (!m_lost_sight_report_timer.Enabled()) {
-			m_lost_sight_report_timer.Start(5000);
-		}
-		else if (m_lost_sight_report_timer.Check(false)) {
-			m_lost_sight_report_timer.Disable();
-			LogAI(
-				"[{}] has been walking at [{}] for more than 5 s without line of sight (still pursuing, the leash ends it)",
-				GetCleanName(), input.tar->GetCleanName()
-			);
-		}
 	}
 
 	return adjustment_needed;
