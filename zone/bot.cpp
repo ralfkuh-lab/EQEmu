@@ -13251,9 +13251,12 @@ bool Bot::LosWalkWouldPull(const glm::vec4& goal, Mob* fight_target) {
 			continue;
 		}
 
-		// CheckWillAggro's terms: hostile faction (or undead), and a level that aggroes
+		// CheckWillAggro's terms: hostile faction (or undead), and a level that aggroes. The faction is the OWNER's (a client's player
+		// faction): a bot's own GetReverseFactionCon is the NPC faction of the bot, indifferent to a froglok that will attack the group
+		// (teststack 2026-11-19: no "would aggro" line, the bots walked past a hostile froglok)
 		const bool undead  = n->GetBodyType() == BodyType::Undead;
-		const auto faction = GetReverseFactionCon(n);
+		Mob* judge         = GetBotOwner() ? GetBotOwner() : this;
+		const auto faction = judge->GetReverseFactionCon(n);
 
 		if (!undead && faction != FACTION_SCOWLS && faction != FACTION_THREATENINGLY) {
 			continue;
