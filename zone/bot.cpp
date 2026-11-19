@@ -13009,7 +13009,13 @@ bool Bot::DoCombatPositioning(const CombatPositioningInput& input)
 	// at it until they can cast"), NOT by the ring plot: re-plotting a random point every jitter cycle kept casters walking
 	// instead of casting (architect 2026-11-18). With the rule OFF this expression is exactly the old one, so "rule off" is
 	// the code of the day before.
-	bool los_adjust                 = !RuleB(Bots, PursueForLineOfSight) && !HasRequiredLoSForPositioning(input.tar);
+	// opus-los ring fallback: with the rule on the straight walk replaces the ring plot - but when that walk is refused by the pull
+	// check (MayPursueForLineOfSightTo false although the bot may move: not on ^guard/^hold), a bot that keeps its target (the ^attack
+	// attacking flag) would stand without a cast where the rule-off code searched a ring spot with sight. The ring stays its fallback.
+	const bool sees_for_positioning = HasRequiredLoSForPositioning(input.tar);
+	const bool may_walk_straight    = !sees_for_positioning && MayPursueForLineOfSightTo(input.tar);
+	bool los_adjust                 = !sees_for_positioning &&
+		(!RuleB(Bots, PursueForLineOfSight) || (MayPursueForLineOfSight() && !may_walk_straight));
 	bool behind_mob_set             = !input.stop_melee_level &&
 		!IsBotRanged() &&
 		GetBehindMob();	// Don't want casters or ranged to find positions behind the target.
@@ -13021,7 +13027,7 @@ bool Bot::DoCombatPositioning(const CombatPositioningInput& input)
 	// the owner sentence "they have to run at it until they can cast". The first tick WITH sight does not enter here: the
 	// caller then continues normally, stops the walk (nothing needed -> StopMoving below) and casts from where it stands.
 	// A bot on ^guard/^hold never gets here (MayPursueForLineOfSight), and with the rule off nothing changes.
-	if (RuleB(Bots, PursueForLineOfSight) && !HasRequiredLoSForPositioning(input.tar) && MayPursueForLineOfSightTo(input.tar)) {
+	if (RuleB(Bots, PursueForLineOfSight) && may_walk_straight) {
 		if (!IsMoving()) {
 			TryPursueTarget(input.leash_distance);
 		}
