@@ -8300,8 +8300,12 @@ bool Bot::AttemptCloseBeneficialSpells(uint16 spell_type) {
 			// beneficial cast (a buff that is already on, a member at full health): the bot walked from member to member - the "casters
 			// run in circles" of the live rule-on window. Now: a heal, no sight to the member, the member needs it by this bot's own
 			// threshold (the PrecastChecks term), and the walk pulls nothing.
+			// Engaged only: out of combat the follow step pulls the bot back to the leader every movement tick and idle casts run only
+			// within the follow distance (TryIdleChecks), so an idle walk never ends in a heal - it only made the healer shuttle
+			// (teststack 2026-11-19: 149 walks, 1198 units, no heal). Out of combat the old behaviour stays.
 			if (
 				!result &&
+				IsEngaged() &&
 				!IsMoving() &&
 				IsHealBotSpellType(spell_type) &&
 				!HasLoS() &&
