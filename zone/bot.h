@@ -1164,18 +1164,26 @@ public:
 		bool m_saved;
 	};
 
-	// ds-loskeep: the ONE place that says whether this bot may walk for a line of sight (rule, and not on guard/hold: the
-	// temp camps of a crawl keep the group in place). Used for the attack target and for a member that needs a heal/buff.
-	bool MayPursueForLineOfSight() const {
-		return RuleB(Bots, PursueForLineOfSight) && !GetGuardFlag() && !GetHoldFlag();
+	// ds-loskeep: the ONE place that says whether this bot may walk for a line of sight (rule on, never on ^hold). A bot on ^guard
+	// may only within Bots:GuardLosLeash of its guard point (0: it keeps its spot - the temp camps of a crawl hold the group); out of
+	// combat the server walks it back to the guard point. `goal`: where a single walk goes (a RunTo to a member to heal) - for a guard
+	// bot that point must lie within the leash too; the walk at the attack target (nullptr) is asked every tick and ends at the leash.
+	// opus-los2 (owner 2026-11-19 18:00): no pull check any more - "Die Bots sind neutral, sie verursachen kein Aggro ... Diese Pruefung
+	// kann komplett abgeschaltet werden, ersatzlos gestrichen" (LosWalkWouldPull refused 2884 walks in soldungb, 0 walked into sight).
+	bool MayPursueForLineOfSight(const glm::vec3* goal = nullptr) const {
+		if (!RuleB(Bots, PursueForLineOfSight) || GetHoldFlag()) {
+			return false;
+		}
+		if (!GetGuardFlag()) {
+			return true;
+		}
+		const float leash = static_cast<float>(RuleI(Bots, GuardLosLeash));
+		const glm::vec3 guard(m_GuardPoint.x, m_GuardPoint.y, m_GuardPoint.z);
+		const glm::vec3 here(m_Position.x, m_Position.y, m_Position.z);
+		return leash > 0.0f && DistanceSquared(here, guard) <= leash * leash &&
+			(!goal || DistanceSquared(*goal, guard) <= leash * leash);
 	}
 	bool HasRequiredLoSForPositioning(Mob* tar);
-	// opus-los: the straight walk from here to `goal` (the way TryPursueTarget/RunTo walk it) passes through the aggro range of an
-	// NPC that is not in this fight and would aggro this bot (CheckWillAggro's faction/level terms): walking for a line of sight must
-	// not pull (owner 2026-11-18: "kein Laufen in fremde Mobs"). `fight_target` (the mob the walk is for) does not count.
-	bool LosWalkWouldPull(const glm::vec4& goal, Mob* fight_target);
-	// the ONE answer to "may this bot walk to get a line of sight to `tar`": the rule, not on ^guard/^hold, and the walk pulls nothing
-	bool MayPursueForLineOfSightTo(Mob* tar) { return MayPursueForLineOfSight() && tar && !LosWalkWouldPull(tar->GetPosition(), tar); }
 	// opus-los follow: true when the target was given up for want of progress (Bots:GiveUpUnreachableTarget; rule off: always false, no state)
 	bool ApproachStalled(Mob* tar);
 	void ApproachReset() { m_approach_target_id = 0; }

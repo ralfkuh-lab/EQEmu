@@ -3768,9 +3768,10 @@ bool Bot::IsValidTarget(
 	bool invalid_target_state = false;
 
 	// ds-loskeep: only a bot that is allowed to walk for it keeps a target it cannot see (see the LoS term below).
-	// A bot that has to keep its spot - ^guard (a temp camp of a crawl) or ^hold - keeps the old behaviour: it drops
-	// the target and takes the next hater it can see instead of waiting for one around the corner.
-	const bool may_pursue_for_los = MayPursueForLineOfSight() && (HasLoS() || MayPursueForLineOfSightTo(tar));
+	// A bot that has to keep its spot - ^hold, or ^guard beyond its leash (Bots:GuardLosLeash, 0 by default: a temp camp of a
+	// crawl) - keeps the old behaviour: it drops the target and takes the next hater it can see instead of waiting for one
+	// around the corner.
+	const bool may_pursue_for_los = MayPursueForLineOfSight();
 
 	if (HOLDING ||
 		!tar->IsNPC() ||
@@ -8305,13 +8306,14 @@ bool Bot::AttemptCloseBeneficialSpells(uint16 spell_type) {
 			LosScopedOverride los(this, DoLosChecks(tar));
 
 			result = AttemptAICastSpell(spell_type, tar);
+			const glm::vec3 member_at(tar->GetX(), tar->GetY(), tar->GetZ());   // (a guard healer walks only to a member within its leash)
 
 			// still out of sight and this bot may walk (rule on, not on ^guard/^hold): go to the member, the next tick heals.
 			// A guarding healer keeps its spot and only heals what it sees (architect 2026-11-17: the temp camps hold the group).
 			// opus-los: the first form walked when the healer SAW the member (inverted, like the gate in the tick) and after ANY failed
 			// beneficial cast (a buff that is already on, a member at full health): the bot walked from member to member - the "casters
 			// run in circles" of the live rule-on window. Now: a heal, no sight to the member, the member needs it by this bot's own
-			// threshold (the PrecastChecks term), and the walk pulls nothing.
+			// threshold (the PrecastChecks term). (opus-los2: the pull check is gone - owner 2026-11-19, bots are neutral.)
 			// Engaged only: out of combat the follow step pulls the bot back to the leader every movement tick and idle casts run only
 			// within the follow distance (TryIdleChecks), so an idle walk never ends in a heal - it only made the healer shuttle
 			// (teststack 2026-11-19: 149 walks, 1198 units, no heal). Out of combat the old behaviour stays.
@@ -8322,7 +8324,7 @@ bool Bot::AttemptCloseBeneficialSpells(uint16 spell_type) {
 				IsHealBotSpellType(spell_type) &&
 				!HasLoS() &&
 				EQ::ValueWithin(GetHPRatioForSpellType(spell_type, tar), GetUltimateSpellTypeMinThreshold(spell_type, tar), GetUltimateSpellTypeMaxThreshold(spell_type, tar)) &&
-				MayPursueForLineOfSightTo(tar)
+				MayPursueForLineOfSight(&member_at)
 			) {
 				LogAIDetail("[{}] has no line of sight to [{}] for [{}] - walking into sight", GetCleanName(), tar->GetCleanName(), GetSpellTypeNameByID(spell_type));
 				RunTo(tar->GetX(), tar->GetY(), tar->GetZ());
@@ -13021,13 +13023,11 @@ bool Bot::DoCombatPositioning(const CombatPositioningInput& input)
 	// at it until they can cast"), NOT by the ring plot: re-plotting a random point every jitter cycle kept casters walking
 	// instead of casting (architect 2026-11-18). With the rule OFF this expression is exactly the old one, so "rule off" is
 	// the code of the day before.
-	// opus-los ring fallback: with the rule on the straight walk replaces the ring plot - but when that walk is refused by the pull
-	// check (MayPursueForLineOfSightTo false although the bot may move: not on ^guard/^hold), a bot that keeps its target (the ^attack
-	// attacking flag) would stand without a cast where the rule-off code searched a ring spot with sight. The ring stays its fallback.
+	// opus-los2: with the pull check gone (owner 2026-11-19) a bot that may walk always walks straight; the ring fallback of 3903df325
+	// (for a walk the pull check refused) has nothing left to catch and is gone with it - rule off: the old ring plot, unchanged.
 	const bool sees_for_positioning = HasRequiredLoSForPositioning(input.tar);
-	const bool may_walk_straight    = !sees_for_positioning && MayPursueForLineOfSightTo(input.tar);
-	bool los_adjust                 = !sees_for_positioning &&
-		(!RuleB(Bots, PursueForLineOfSight) || (MayPursueForLineOfSight() && !may_walk_straight));
+	const bool may_walk_straight    = !sees_for_positioning && MayPursueForLineOfSight();
+	bool los_adjust                 = !RuleB(Bots, PursueForLineOfSight) && !sees_for_positioning;
 	bool behind_mob_set             = !input.stop_melee_level &&
 		!IsBotRanged() &&
 		GetBehindMob();	// Don't want casters or ranged to find positions behind the target.
@@ -13038,7 +13038,7 @@ bool Bot::DoCombatPositioning(const CombatPositioningInput& input)
 	// ds-loskeep: rule ON and no line of sight -> walk STRAIGHT at the target itself (no ring point, no re-rolling), which is
 	// the owner sentence "they have to run at it until they can cast". The first tick WITH sight does not enter here: the
 	// caller then continues normally, stops the walk (nothing needed -> StopMoving below) and casts from where it stands.
-	// A bot on ^guard/^hold never gets here (MayPursueForLineOfSight), and with the rule off nothing changes.
+	// A bot on ^hold (or on ^guard beyond Bots:GuardLosLeash) never gets here (MayPursueForLineOfSight), and with the rule off nothing changes.
 	if (RuleB(Bots, PursueForLineOfSight) && may_walk_straight) {
 		if (!IsMoving()) {
 			TryPursueTarget(input.leash_distance);
@@ -13205,13 +13205,6 @@ bool Bot::PlotBotPositionAroundTarget(const FindPositionInput& input) {
 				continue;
 			}
 
-			// opus-los: with the rule on a ring spot must not pull a mob outside the fight either (the same check as the straight walk)
-			if (RuleB(Bots, PursueForLineOfSight) && CastToBot()->LosWalkWouldPull(glm::vec4(temp_goal.x, temp_goal.y, temp_goal.z, 0.0f), input.tar)) {
-				counter++;
-
-				continue;
-			}
-
 			Result = true;
 			break;
 		}
@@ -13349,57 +13342,6 @@ void Bot::NoteFollowProgress(const Mob* follow_mob, bool moving_to_it) {
 			GetCleanName(), const_cast<Mob*>(follow_mob)->GetCleanName(), now - m_follow_since, d, PathVerdict(follow_mob->GetPosition())
 		);
 	}
-}
-
-bool Bot::LosWalkWouldPull(const glm::vec4& goal, Mob* fight_target) {
-	const glm::vec2 a(GetX(), GetY());
-	const glm::vec2 ab = glm::vec2(goal.x, goal.y) - a;
-	const float len2 = glm::dot(ab, ab);
-
-	for (const auto& e : entity_list.GetNPCList()) {
-		NPC* n = e.second;
-
-		if (!n || n == fight_target || n->IsBot() || n->GetOwner() || n->IsEngaged() || n->GetHP() <= 0) {
-			continue;
-		}
-
-		const float range = n->GetAggroRange();
-
-		if (range <= 0.0f) {
-			continue;
-		}
-
-		const glm::vec2 p(n->GetX(), n->GetY());
-		const float t = len2 > 0.0f ? std::clamp(glm::dot(p - a, ab) / len2, 0.0f, 1.0f) : 0.0f;
-
-		if (glm::distance(p, a + t * ab) > range || std::abs(n->GetZ() - (GetZ() + t * (goal.z - GetZ()))) > range) {
-			continue;
-		}
-
-		// CheckWillAggro's terms: hostile faction (or undead), and a level that aggroes. The faction is the OWNER's (a client's player
-		// faction): a bot's own GetReverseFactionCon is the NPC faction of the bot, indifferent to a froglok that will attack the group
-		// (teststack 2026-11-19: no "would aggro" line, the bots walked past a hostile froglok)
-		const bool undead  = n->GetBodyType() == BodyType::Undead;
-		Mob* judge         = GetBotOwner() ? GetBotOwner() : this;
-		const auto faction = judge->GetReverseFactionCon(n);
-
-		if (!undead && faction != FACTION_SCOWLS && faction != FACTION_THREATENINGLY) {
-			continue;
-		}
-
-		if (
-			!undead &&
-			!(RuleB(Aggro, UseLevelAggro) && n->GetLevel() >= RuleI(Aggro, MinAggroLevel)) &&
-			GetLevelCon(n->GetLevel()) == ConsiderColor::Gray
-		) {
-			continue;
-		}
-
-		LogAIDetail("[{}] does not walk for a line of sight: [{}] would aggro on the way", GetCleanName(), n->GetCleanName());
-		return true;
-	}
-
-	return false;
 }
 
 bool Bot::HasRequiredLoSForPositioning(Mob* tar) {

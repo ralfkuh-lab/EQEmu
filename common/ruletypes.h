@@ -916,6 +916,7 @@ RULE_BOOL(Bots, BotsRequireLoS, true, "Whether or not bots require line of sight
 RULE_BOOL(Bots, PursueForLineOfSight, true, "Whether a bot keeps a target it has no line of sight to and walks into sight instead of dropping it")
 RULE_BOOL(Bots, GiveUpUnreachableTarget, false, "Whether a bot that makes no progress towards its target (no path, stuck) gives the target up and follows its leader again; also keeps a bot on ^guard from running after an ^attack target out of range")
 RULE_INT(Bots, UnreachableTargetMs, 10000, "Milliseconds without progress towards the target (and, out of combat, towards the leader) after which Bots:GiveUpUnreachableTarget acts or reports")
+RULE_INT(Bots, GuardLosLeash, 0, "Units round its guard point a bot on ^guard may walk to get a line of sight to its target or to a member it heals (Bots:PursueForLineOfSight on; 0: a guard bot keeps its spot); out of combat it returns to the guard point")
 RULE_CATEGORY_END()
 
 RULE_CATEGORY(Chat)
