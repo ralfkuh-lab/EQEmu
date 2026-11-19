@@ -13301,7 +13301,9 @@ bool Bot::ApproachStalled(Mob* tar) {
 		follow ? follow->GetCleanName() : "nobody"
 	);
 
-	if (HasPet()) {
+	// the pet goes with the bot only when it is not fighting the target itself (opus-arch9 review 2026-11-19: a pet in melee
+	// range of a reachable-for-it target keeps its fight)
+	if (HasPet() && !(GetPet()->GetTarget() == tar && GetPet()->CombatRange(tar))) {
 		GetPet()->WipeHateList();
 		GetPet()->SetTarget(nullptr);
 	}
