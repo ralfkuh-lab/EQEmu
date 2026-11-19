@@ -1289,9 +1289,11 @@ private:
 	uint16 m_approach_target_id = 0;
 	float  m_approach_best      = 0.0f;
 	uint32 m_approach_since     = 0;
+	glm::vec3 m_approach_pos;      // where the bot stood at the start of the episode: walking (a detour around lava) is progress too
 	uint16 m_follow_watch_id    = 0;
 	float  m_follow_best        = 0.0f;
 	uint32 m_follow_since       = 0;
+	glm::vec3 m_follow_pos;
 	bool   m_follow_reported    = false;
 
 	bool m_dirtyautohaters;

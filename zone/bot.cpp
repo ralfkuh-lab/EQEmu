@@ -13273,10 +13273,15 @@ bool Bot::ApproachStalled(Mob* tar) {
 	const uint32 now = Timer::GetCurrentTime();
 	const float  d   = Distance(m_Position, tar->GetPosition());
 
-	// a new target, or real progress (5 units closer than the best so far): a new episode
-	if (m_approach_target_id != tar->GetID() || d < m_approach_best - 5.0f) {
+	// a new target, real progress (5 units closer than the best so far) or real movement (5 units from where the episode
+	// started - a detour around lava gets no closer for a while but is no stall): a new episode. Live the stalled bots did
+	// not move at all (19.11. 05:11-05:21: +-3 units in 10 min).
+	const glm::vec3 here(GetX(), GetY(), GetZ());
+
+	if (m_approach_target_id != tar->GetID() || d < m_approach_best - 5.0f || glm::distance(here, m_approach_pos) >= 5.0f) {
 		m_approach_target_id = tar->GetID();
 		m_approach_best      = d;
+		m_approach_pos       = here;
 		m_approach_since     = now;
 		return false;
 	}
@@ -13324,9 +13329,12 @@ void Bot::NoteFollowProgress(const Mob* follow_mob, bool moving_to_it) {
 	const uint32 now = Timer::GetCurrentTime();
 	const float  d   = Distance(m_Position, follow_mob->GetPosition());
 
-	if (m_follow_watch_id != follow_mob->GetID() || d < m_follow_best - 5.0f) {
+	const glm::vec3 here(GetX(), GetY(), GetZ());
+
+	if (m_follow_watch_id != follow_mob->GetID() || d < m_follow_best - 5.0f || glm::distance(here, m_follow_pos) >= 5.0f) {
 		m_follow_watch_id = follow_mob->GetID();
 		m_follow_best     = d;
+		m_follow_pos      = here;
 		m_follow_since    = now;
 		m_follow_reported = false;
 		return;
