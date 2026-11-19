@@ -2964,6 +2964,13 @@ void Bot::AI_Process()
 			(bot_owner->GetBotPulling() && NOT_RETURNING_BOT);
 
 		if (!other_bot_pulling && at_combat_range) {
+			if (HasRequiredLoSForPositioning(tar)) {
+				ApproachReset();
+			}
+			else if (ApproachStalled(tar)) {
+				return;   // opus-los follow: no sight and no progress - given up, the next tick follows
+			}
+
 			CombatPositioningInput cpi {
 				.tar                    = tar,
 				.stop_melee_level       = stop_melee_level,
@@ -3046,7 +3053,7 @@ void Bot::AI_Process()
 
 // ENGAGED NOT AT COMBAT RANGE
 
-		else if (!other_bot_pulling && RuleB(Bots, PursueForLineOfSight) && GUARDING) {
+		else if (!other_bot_pulling && (RuleB(Bots, PursueForLineOfSight) || RuleB(Bots, GiveUpUnreachableTarget)) && GUARDING) {
 			// opus-los (owner 2026-11-18: "Bots auf guard/hold bleiben stehen"): an ^attack order sets the attacking flag, which keeps
 			// even a target out of sight and out of range, and this branch then walked the guard bot after it (TryPursueTarget has no
 			// guard check; live in the teststack: 180 units out of the camp, rule on AND off). With the rule on a guard bot stays and
@@ -3054,6 +3061,9 @@ void Bot::AI_Process()
 			if (AI_HasSpells()) {
 				AI_EngagedCastCheck();
 			}
+		}
+		else if (!other_bot_pulling && ApproachStalled(tar)) {
+			return;   // opus-los follow: given up, the next tick is out of combat (follow)
 		}
 		else if (!other_bot_pulling && !TryPursueTarget(leash_distance)) {
 			return;
@@ -3098,6 +3108,8 @@ bool Bot::TryNonCombatMovementChecks(Client* bot_owner, const Mob* follow_mob) {
 		}
 
 		float destination_distance = DistanceSquared(GetPosition(), Goal);
+
+		NoteFollowProgress(GUARDING ? nullptr : follow_mob, destination_distance > GetFollowDistance());
 
 		if (destination_distance > GetFollowDistance()) {
 			if (!IsRooted()) {
@@ -13193,6 +13205,13 @@ bool Bot::PlotBotPositionAroundTarget(const FindPositionInput& input) {
 				continue;
 			}
 
+			// opus-los: with the rule on a ring spot must not pull a mob outside the fight either (the same check as the straight walk)
+			if (RuleB(Bots, PursueForLineOfSight) && CastToBot()->LosWalkWouldPull(glm::vec4(temp_goal.x, temp_goal.y, temp_goal.z, 0.0f), input.tar)) {
+				counter++;
+
+				continue;
+			}
+
 			Result = true;
 			break;
 		}
@@ -13230,6 +13249,96 @@ bool Bot::RequiresLoSForPositioning() {
 	}
 
 	return false;
+}
+
+std::string Bot::PathVerdict(const glm::vec3& goal) {
+	if (!zone || !zone->pathing) {
+		return "no pathing";
+	}
+
+	bool partial = false;
+	bool stuck   = false;
+	PathfinderOptions opts;
+	opts.offset = GetZOffset();
+	auto route  = zone->pathing->FindPath(glm::vec3(GetX(), GetY(), GetZ()), goal, partial, stuck, opts);
+
+	return fmt::format("route {} nodes, partial {}, stuck {}", route.size(), partial, stuck);
+}
+
+bool Bot::ApproachStalled(Mob* tar) {
+	if (!RuleB(Bots, GiveUpUnreachableTarget) || !tar) {
+		return false;
+	}
+
+	const uint32 now = Timer::GetCurrentTime();
+	const float  d   = Distance(m_Position, tar->GetPosition());
+
+	// a new target, or real progress (5 units closer than the best so far): a new episode
+	if (m_approach_target_id != tar->GetID() || d < m_approach_best - 5.0f) {
+		m_approach_target_id = tar->GetID();
+		m_approach_best      = d;
+		m_approach_since     = now;
+		return false;
+	}
+
+	if (now - m_approach_since < static_cast<uint32>(RuleI(Bots, UnreachableTargetMs))) {
+		return false;
+	}
+
+	// opus-los follow (live 2026-11-18/19: bots stood 140-306 units away for minutes, engaged at a target they could not reach -
+	// RunTo/NavigateTo gives up silently - and never followed the leader again): give the target up the way '^follow reset' does
+	// and let the next tick follow. Soft: the leader's next ^attack sets it again, and a reachable target is never given up.
+	Mob* follow = GetFollowID() ? entity_list.GetMob(GetFollowID()) : nullptr;
+
+	LogAI(
+		"[{}] gives up [{}]: no progress for {} ms at distance {:.0f} ({}) - following [{}] again",
+		GetCleanName(), tar->GetCleanName(), now - m_approach_since, d, PathVerdict(tar->GetPosition()),
+		follow ? follow->GetCleanName() : "nobody"
+	);
+
+	if (HasPet()) {
+		GetPet()->WipeHateList();
+		GetPet()->SetTarget(nullptr);
+	}
+
+	WipeHateList();
+	SetTarget(nullptr);
+	SetAttackFlag(false);
+	SetAttackingFlag(false);
+	SetCombatRoundForAlerts(false);
+
+	if (IsMoving()) {
+		StopMoving();
+	}
+
+	m_approach_target_id = 0;
+	return true;
+}
+
+void Bot::NoteFollowProgress(const Mob* follow_mob, bool moving_to_it) {
+	if (!RuleB(Bots, GiveUpUnreachableTarget) || !follow_mob || !moving_to_it) {
+		m_follow_watch_id = 0;
+		return;
+	}
+
+	const uint32 now = Timer::GetCurrentTime();
+	const float  d   = Distance(m_Position, follow_mob->GetPosition());
+
+	if (m_follow_watch_id != follow_mob->GetID() || d < m_follow_best - 5.0f) {
+		m_follow_watch_id = follow_mob->GetID();
+		m_follow_best     = d;
+		m_follow_since    = now;
+		m_follow_reported = false;
+		return;
+	}
+
+	if (!m_follow_reported && now - m_follow_since >= static_cast<uint32>(RuleI(Bots, UnreachableTargetMs))) {
+		m_follow_reported = true;   // one line per episode; nothing is changed (the operator can recall or summon the bot)
+		LogAI(
+			"[{}] cannot follow [{}]: no progress for {} ms at distance {:.0f} ({})",
+			GetCleanName(), const_cast<Mob*>(follow_mob)->GetCleanName(), now - m_follow_since, d, PathVerdict(follow_mob->GetPosition())
+		);
+	}
 }
 
 bool Bot::LosWalkWouldPull(const glm::vec4& goal, Mob* fight_target) {

@@ -914,6 +914,8 @@ RULE_INT(Bots, AICastSpellTypeDelay, 100, "Delay in milliseconds between AI cast
 RULE_INT(Bots, AICastSpellTypeHeldDelay, 2500, "Delay in milliseconds between AI cast attempts for each spell type that is held or disabled. Default 2500ms (2.5s)")
 RULE_BOOL(Bots, BotsRequireLoS, true, "Whether or not bots require line of sight to be told to attack their target")
 RULE_BOOL(Bots, PursueForLineOfSight, true, "Whether a bot keeps a target it has no line of sight to and walks into sight instead of dropping it")
+RULE_BOOL(Bots, GiveUpUnreachableTarget, false, "Whether a bot that makes no progress towards its target (no path, stuck) gives the target up and follows its leader again; also keeps a bot on ^guard from running after an ^attack target out of range")
+RULE_INT(Bots, UnreachableTargetMs, 10000, "Milliseconds without progress towards the target (and, out of combat, towards the leader) after which Bots:GiveUpUnreachableTarget acts or reports")
 RULE_CATEGORY_END()
 
 RULE_CATEGORY(Chat)

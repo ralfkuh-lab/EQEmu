@@ -1176,6 +1176,12 @@ public:
 	bool LosWalkWouldPull(const glm::vec4& goal, Mob* fight_target);
 	// the ONE answer to "may this bot walk to get a line of sight to `tar`": the rule, not on ^guard/^hold, and the walk pulls nothing
 	bool MayPursueForLineOfSightTo(Mob* tar) { return MayPursueForLineOfSight() && tar && !LosWalkWouldPull(tar->GetPosition(), tar); }
+	// opus-los follow: true when the target was given up for want of progress (Bots:GiveUpUnreachableTarget; rule off: always false, no state)
+	bool ApproachStalled(Mob* tar);
+	void ApproachReset() { m_approach_target_id = 0; }
+	// opus-los follow: one log line per episode when the follow step makes no progress towards the leader (no action)
+	void NoteFollowProgress(const Mob* follow_mob, bool moving_to_it);
+	std::string PathVerdict(const glm::vec3& goal);
 
 	// Try Combat Methods
 	bool TryEvade(Mob* tar);
@@ -1279,6 +1285,14 @@ private:
 
 	Timer m_combat_jitter_timer;
 	Timer m_lost_sight_report_timer; // ds-loskeep: one soft log line per episode of walking at a target without line of sight
+	// opus-los follow (Bots:GiveUpUnreachableTarget): progress towards the current target / the leader, one episode each
+	uint16 m_approach_target_id = 0;
+	float  m_approach_best      = 0.0f;
+	uint32 m_approach_since     = 0;
+	uint16 m_follow_watch_id    = 0;
+	float  m_follow_best        = 0.0f;
+	uint32 m_follow_since       = 0;
+	bool   m_follow_reported    = false;
 
 	bool m_dirtyautohaters;
 	bool m_guard_flag;
