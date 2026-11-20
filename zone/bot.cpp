@@ -3726,7 +3726,15 @@ CombatRangeOutput Bot::EvaluateCombatRange(const CombatRangeInput& input) {
 		o.melee_distance_min    = std::max(min_distance, (desired_range * 0.75f));
 		o.melee_distance        = std::min(max_distance, desired_range);
 	}
-	else if (input.stop_melee_level) { // Casters
+	// ds-rangeimmune (owner 2026-11-20: "solche Gegner gibt es, dann muessen die Zauberer halt dicht herangehen"): a
+	// target with the classic anti-kiting ability 26 (CastingFromRangeImmunity, common/emu_constants.h:551 - every fire and
+	// ice giant; 141 npc types) cannot be cast at from range at all: Mob::ResistSpell returns 0 outside CombatRange, and
+	// Bot::CastChecks refuses the cast. A caster that keeps its ranged distance therefore skips every spell of the fight
+	// (live window 2026-11-20 02:49-03:01: MalarisX 4683, MalakorX 3063, MortisX 1236, SeverosX 4134 cancellations
+	// "due to CastingFromRangeImmunity"). Such a target is handled like a melee target here: the bot takes the melee
+	// distances, the existing positioning walks it in, and it casts from CombatRange. No new rule and no second movement
+	// path - the cast check stays as it is (it still refuses the ranged attempt).
+	else if (input.stop_melee_level && !(input.target && input.target->GetSpecialAbility(SpecialAbility::CastingFromRangeImmunity))) { // Casters
 		float desired_range     = GetBotDistanceRanged();
 
 		o.melee_distance_min    = std::max(o.melee_distance_max, (desired_range * 0.75f));
