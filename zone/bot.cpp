@@ -12618,6 +12618,27 @@ bool Bot::IsValidBotSpellType(uint16 spell_type) {
 	);
 }
 
+// A bard's AE damage songs deal their damage through SPA 334 (BardAEDot: Chords of Dissonance 703, Denon's Disruptive
+// Discord 730, Selo's Chords of Cessation 746). Neither IsDamageOverTimeSpell nor IsStackableDOT knows that effect - both
+// only look for SPA 0 (CurrentHP) or GravityEffect - so no bard song was ever a valid DOT/AEDoT. Widening those two
+// helpers would also change spell stacking, resist and NPC spell AI, so the wider reading lives here, where only the
+// bot's spell type is judged: a detrimental spell with a damaging SPA 334 slot is a damage over time spell.
+static bool IsBardDamageOverTimeSong(uint16 spell_id) {
+	if (!IsValidSpell(spell_id)) {
+		return false;
+	}
+
+	const auto& spell = spells[spell_id];
+
+	for (int i = 0; i < EFFECT_COUNT; i++) {
+		if (spell.effect_id[i] == SpellEffect::BardAEDot && spell.base_value[i] < 0) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
 bool Bot::IsValidSpellTypeBySpellID(uint16 spell_type, uint16 spell_id) {
 	if (IsAEBotSpellType(spell_type) && !IsAnyAESpell(spell_id)) {
 		return false;
@@ -12718,7 +12739,15 @@ bool Bot::IsValidSpellTypeBySpellID(uint16 spell_type, uint16 spell_id) {
 		case BotSpellTypes::AEDoT:
 			if (
 				IsDetrimentalSpell(spell_id) &&
-				(IsStackableDOT(spell_id) || IsDamageOverTimeSpell(spell_id))
+				(
+					IsStackableDOT(spell_id) ||
+					IsDamageOverTimeSpell(spell_id) ||
+					// a bard damage song counts where the spell type matches: AE songs as AEDoT, single-target songs as DOT
+					(
+						IsBardDamageOverTimeSong(spell_id) &&
+						IsAnyAESpell(spell_id) == IsAEBotSpellType(spell_type)
+					)
+				)
 			) {
 				return true;
 			}
