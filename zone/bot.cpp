@@ -12639,6 +12639,16 @@ static bool IsBardDamageOverTimeSong(uint16 spell_id) {
 	return false;
 }
 
+// ds-nukestun (owner 2026-11-23: "if it is filed under nuke, treat it like a nuke"): a damage spell that also
+// stuns - Ignite Bones (559): SE 79 -450 + SE 58 illusion + SE 21 stun 0.5 s - was invalid for the Nuke type
+// because the branch demanded `!IsStunSpell`. It is a nuke when its spell list entry carries the Nuke type:
+// the entry's type decides, since a spell only ever reaches the Nuke bucket through its own list type (the
+// lookups in botspellsai.cpp require `entry.type == spell_type || entry.type == GetParentSpellType(spell_type)`).
+// A stun WITHOUT damage (Stun 216, Whirl till you hurl 303) stays invalid for Nuke.
+static bool IsDamageSpellWithStun(uint16 spell_id) {
+	return IsStunSpell(spell_id) && IsDamageSpell(spell_id);
+}
+
 bool Bot::IsValidSpellTypeBySpellID(uint16 spell_type, uint16 spell_id) {
 	if (IsAEBotSpellType(spell_type) && !IsAnyAESpell(spell_id)) {
 		return false;
@@ -12661,7 +12671,7 @@ bool Bot::IsValidSpellTypeBySpellID(uint16 spell_type, uint16 spell_id) {
 
 	switch (spell_type) {
 		case BotSpellTypes::Nuke:
-			if (IsAnyNukeOrStunSpell(spell_id) && !IsStunSpell(spell_id)) {
+			if (IsAnyNukeOrStunSpell(spell_id) && (!IsStunSpell(spell_id) || IsDamageSpellWithStun(spell_id))) {
 				return true;
 			}
 
