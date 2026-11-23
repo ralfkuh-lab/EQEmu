@@ -387,10 +387,45 @@ void bot_command_spell_settings_update(Client *c, const Seperator *sep)
 		c->Message(
 			Chat::White,
 			fmt::format(
-				"Usage: {} [Spell ID] [Priority] [Min HP] [Max HP]",
+				"Usage: {} [Spell ID] [Priority] [Min HP] [Max HP] or {} [Spell ID] byname [Bot Name] (the bot reads its saved spell settings again)",
+				sep->arg[0],
 				sep->arg[0]
 			).c_str()
 		);
+		return;
+	}
+
+	// opus-badgedlg (owner 2026-11-23: a spell switch of the panel takes effect at once): `^spellsettingsupdate <spell id> byname <bot>`
+	// puts the bot's SAVED per-spell settings (bot_spell_settings - the panel wrote the row, priority / min HP / max HP / enabled) on the
+	// spawned bot: it reads its rows again and rebuilds its spell list. No SQL write here; a row the panel removed is gone from the bot too.
+	if (sep->IsNumber(1) && !strcasecmp(sep->arg[2], "byname")) {
+		auto spell_id = static_cast<uint16>(Strings::ToUnsignedInt(sep->arg[1]));
+		if (!IsValidSpell(spell_id)) {
+			c->Message(Chat::White, fmt::format("Spell ID {} is invalid or could not be found.", spell_id).c_str());
+			return;
+		}
+
+		std::vector<Bot*> sbl;
+		if (ActionableBots::PopulateSBL(c, sep->arg[2], sbl, ActionableBots::ABM_ByName, sep->arg[3]) == ActionableBots::ABT_None) {
+			return;
+		}
+
+		sbl.erase(std::remove(sbl.begin(), sbl.end(), nullptr), sbl.end());
+		for (auto my_bot : sbl) {
+			my_bot->LoadBotSpellSettings();
+			my_bot->AI_AddBotSpells(my_bot->GetBotSpellID());
+			const auto* bs = my_bot->GetBotSpellSetting(spell_id);
+			c->Message(
+				Chat::Green,
+				fmt::format(
+					"{} says, 'My spell settings for {} ({}) were reloaded: {}.'",
+					my_bot->GetCleanName(),
+					spells[spell_id].name,
+					spell_id,
+					bs ? fmt::format("{}, priority {}, health {}", bs->is_enabled ? "enabled" : "disabled", bs->priority, my_bot->GetHPString(bs->min_hp, bs->max_hp)) : "the class list applies"
+				).c_str()
+			);
+		}
 		return;
 	}
 
