@@ -4311,7 +4311,10 @@ void Mob::CommonDamage(Mob* attacker, int64 &damage, const uint16 spell_id, cons
 				GetCleanName(), /* Message1 */
 				attacker->GetCleanName() /* Message2 */
 			);
+			// ds-botcast: this fade is an awakening, not an expiry - the bot that mezzed gets `broken`, not `faded`
+			m_buff_note_awakened = true;
 			BuffFadeByEffect(SpellEffect::Mez);
+			m_buff_note_awakened = false;
 		}
 
 		// broken up for readability

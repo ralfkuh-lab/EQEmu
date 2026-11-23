@@ -475,6 +475,8 @@ public:
 	EQApplicationPacket *MakeBuffsPacket(bool for_target = true, bool clear_buffs = false);
 	void SendBuffsToClient(Client *c);
 	inline Buffs_Struct* GetBuffs() { return buffs; }
+	// ds-botcast: set around a fade that is a mez awakening, so BuffFadeBySlot reports `broken` instead of `faded`
+	bool m_buff_note_awakened = false;
 	void DoGravityEffect();
 	void DamageShield(Mob* other, bool spell_ds = false);
 	int32 RuneAbsorb(int64 damage, uint16 type);

@@ -450,6 +450,11 @@ bool Mob::DoCastSpell(uint16 spell_id, uint16 target_id, CastingSlot slot,
 		SendBeginCast(spell_id, orgcasttime);
 	}
 
+	// ds-botcast: the cast has begun (instant spells report begin and landed right after each other)
+	if (IsBot()) {
+		CastToBot()->CastNote("begin", spell_id, target_id, 0);
+	}
+
 	// cast time is 0, just finish it right now and be done with it
 	if(cast_time == 0) {
 		CastedSpellFinished(spell_id, target_id, slot, mana_cost, item_slot, resist_adjust); //
@@ -1251,6 +1256,11 @@ void Mob::InterruptSpell(uint16 message, uint16 color, uint16 spellid)
 
 		if (IsValidSpell(spellid) && bot->CheckSpellRecastTimer(spellid)) {
 			bot->ClearSpellRecastTimer(spellid);
+		}
+
+		// ds-botcast: a started cast that did not finish (the no-mana path below passes no spell and stays silent)
+		if (IsValidSpell(spellid)) {
+			bot->CastNote("interrupted", spellid, casting_spell_targetid, 0);
 		}
 	}
 
@@ -4492,6 +4502,10 @@ bool Mob::SpellOnTarget(
 			if (spell_effectiveness == 0 || !IsPartialResistableSpell(spell_id)) {
 				LogSpells("Spell [{}] was completely resisted by [{}]", spell_id, spelltar->GetName());
 
+				if (IsBot()) {
+					CastToBot()->CastNote("resisted", spell_id, spelltar->GetID(), 0);
+				}
+
 				if (spells[spell_id].resist_type == RESIST_PHYSICAL){
 					MessageString(Chat::SpellFailure, PHYSICAL_RESIST_FAIL,spells[spell_id].name);
 					spelltar->MessageString(Chat::SpellFailure, YOU_RESIST, spells[spell_id].name);
@@ -4726,6 +4740,20 @@ bool Mob::SpellOnTarget(
 	}
 
 	LogSpells("Cast of [{}] by [{}] on [{}] complete successfully", spell_id, GetName(), spelltar->GetName());
+
+	// ds-botcast: it landed - the ticks are what the server itself put on the target (0 for an instant spell)
+	if (IsBot()) {
+		int ticks = 0;
+		Buffs_Struct* target_buffs = spelltar->GetBuffs();
+		for (int buff_slot = 0; buff_slot < spelltar->GetMaxTotalSlots(); buff_slot++) {
+			if (target_buffs[buff_slot].spellid == spell_id && target_buffs[buff_slot].casterid == GetID()) {
+				ticks = target_buffs[buff_slot].ticsremaining;
+				break;
+			}
+		}
+
+		CastToBot()->CastNote("landed", spell_id, spelltar->GetID(), ticks);
+	}
 
 	if (IsBot() && (CastToBot()->GetCastedSpellType() != UINT16_MAX)) {
 		if (!CastToBot()->IsCommandedSpell()) {

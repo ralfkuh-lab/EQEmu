@@ -8874,6 +8874,56 @@ void Bot::RaidGroupSay(const char* msg, ...) {
 	}
 }
 
+//
+// ds-botcast: what a bot's spell does to an NPC, one line to the owner only
+//
+// The group announcement ("Casting X [Type] on Y.", botspellsai.cpp) carries no spawn id and only the begin of a cast, and
+// it disappears with the type's `announcecast` setting or the FilterSocials filter. The operator that keeps a foe list for
+// the owner needs the spawn id (two mobs of one name) and the server's own duration, so every bot spell event is reported
+// here in a fixed line the operator reads by regex:
+//
+//     BOTCAST <event> <Bot> spell=<spell id> target=#<spawn id> ticks=<n> <name of the target>
+//     event = begin | landed | resisted | interrupted | faded | broken
+//
+// Order, single spaces and the `#` of the spawn id are the wire format (documented in .herd/xtarget-wire.md of the docs
+// repo); `ticks` is 0 where there is nothing to run out (instant spells, resist, interrupt, fade). Beneficial spells and
+// anything not aimed at an NPC stay out: heals and buffs on the group would only make the line long.
+//
+// Channel: chat channel 1 (Chat::Chat1, 291) - a filter entry of its own in the client ("Chat Channel 1") that this server
+// uses nowhere else, so the owner can mute the line in `human` mode without losing one message he reads today. Anything
+// below 256 is a plain colour without a filter; the spell channels (Spells, OtherSpells, SpellFailure, SpellWornOff) are
+// all read by the agent itself (cast watch, buff bookkeeping), muting them would cost behaviour.
+//
+static const uint32 BOTCAST_CHAT = Chat::Chat1;
+
+void Bot::CastNote(const char* event, uint16 spell_id, uint16 target_id, int ticks)
+{
+	if (!IsValidSpell(spell_id) || !IsDetrimentalSpell(spell_id)) {
+		return;
+	}
+
+	Mob* target = entity_list.GetMob(target_id);
+	if (!target || !target->IsNPC()) {
+		return;
+	}
+
+	Mob* owner = GetBotOwner();
+	if (!owner) {
+		return;
+	}
+
+	owner->Message(
+		BOTCAST_CHAT,
+		"BOTCAST %s %s spell=%u target=#%u ticks=%d %s",
+		event,
+		GetCleanName(),
+		spell_id,
+		target_id,
+		ticks,
+		target->GetCleanName()
+	);
+}
+
 bool Bot::UseDiscipline(uint32 spell_id, uint32 target) {
 	if (!IsValidSpell(spell_id)) {
 		RaidGroupSay("Not a valid spell.");

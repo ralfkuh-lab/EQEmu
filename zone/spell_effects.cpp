@@ -4644,12 +4644,25 @@ void Mob::BuffFadeBySlot(int slot, bool iRecalcBonuses)
 	Mob *p = entity_list.GetMob(buffs[slot].casterid);
 	if (p && p != this && !IsBardSong(buffs[slot].spellid))
 	{
-		Mob *notify = p;
-		if(p->IsPet())
-			notify = p->GetOwner();
-		if(p) {
-			notify->MessageString(Chat::SpellWornOff, SPELL_WORN_OFF_OF,
-				spells[buffs[slot].spellid].name, GetCleanName());
+		if (p->IsBot()) {
+			// ds-botcast: the caster is a bot - the worn-off message would go to the bot itself (no client, nobody
+			// reads it), so its owner gets the line with the spawn id of the mob the buff fell off. `broken` when
+			// the removal is an awakening (attack.cpp sets m_buff_note_awakened around BuffFadeByEffect(Mez))
+			p->CastToBot()->CastNote(
+				(m_buff_note_awakened && IsEffectInSpell(buffs[slot].spellid, SpellEffect::Mez)) ? "broken" : "faded",
+				buffs[slot].spellid,
+				GetID(),
+				0
+			);
+		}
+		else {
+			Mob *notify = p;
+			if(p->IsPet())
+				notify = p->GetOwner();
+			if(notify) {
+				notify->MessageString(Chat::SpellWornOff, SPELL_WORN_OFF_OF,
+					spells[buffs[slot].spellid].name, GetCleanName());
+			}
 		}
 	}
 

@@ -810,6 +810,9 @@ public:
 	static bool AddBotToGroup(Bot* bot, Group* group);
 	static bool RemoveBotFromGroup(Bot* bot, Group* group);
 	void RaidGroupSay(const char *msg, ...);
+	// ds-botcast: one line to the owner for every detrimental spell this bot puts on an NPC — the only way an operator
+	// learns a bot's target by spawn id (the group announcement names it only, and only the begin of a cast)
+	void CastNote(const char* event, uint16 spell_id, uint16 target_id, int ticks);
 
 	// "GET" Class Methods
 	uint32 GetBotID() const { return _botID; }
