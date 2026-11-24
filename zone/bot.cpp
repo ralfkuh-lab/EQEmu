@@ -3794,7 +3794,12 @@ bool Bot::IsValidTarget(
 		// the positioning (DoCombatPositioning -> PlotBotPositionAroundTarget, or the pursuit at the target itself when
 		// no spot around it has the sight) walks it into sight; the leash rules above and the flags below still end a
 		// target that cannot be reached. Rule off (or a bot on ^guard/^hold): the old drop.
-		(!GetAttackingFlag() && !HasLoS() && !may_pursue_for_los) ||
+		// ds-summonlos (owner 2026-11-24: "Bots:BotsRequireLoS = false", ANPASSUNGEN #90; live 2026-11-25 00:07:19 soldungb): with
+		// that rule OFF a bot needs no sight to fight at all, and the commands ask it already (bot_attack.cpp, bot_precombat.cpp,
+		// bot_pull.cpp) - this check did not, so every bot that may not walk for a sight (`MayPursueForLineOfSight` is false on
+		// ^hold and on ^guard, GuardLosLeash 0 by default) dropped target and hate list on the first aggro tick: the five guarding
+		// bots fell back to the guard point 103-106 units away while the tank fought alone for 4.5 min. The LoS term is the rule's.
+		(RuleB(Bots, BotsRequireLoS) && !GetAttackingFlag() && !HasLoS() && !may_pursue_for_los) ||
 		!IsAttackAllowed(tar)
 	) {
 		invalid_target_state = true;
