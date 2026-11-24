@@ -828,6 +828,7 @@ RULE_INT(Bots, PercentChanceToCastLifetap, 75, "The chance for a bot to attempt 
 RULE_INT(Bots, PercentChanceToCastSnare, 75, "The chance for a bot to attempt to cast the given spell type in combat. Default 75%.")
 RULE_INT(Bots, PercentChanceToCastDOT, 75, "The chance for a bot to attempt to cast the given spell type in combat. Default 75%.")
 RULE_INT(Bots, PercentChanceToCastDispel, 75, "The chance for a bot to attempt to cast the given spell type in combat. Default 75%.")
+RULE_BOOL(Bots, DispelPermanentNPCBuffs, true, "A bot's Dispel (Cancel Magic) also counts the permanent buffs of a NPC (a damage shield aura like Fire Elemental Aura, DF_Permanent) as dispellable, so the bot actually casts on such a mob; buffs marked nodispell and disciplines stay uncounted, player/pet/mercenary buffs keep the old count. false: a permanent buff is never counted (state before 2026-11-24)")
 RULE_INT(Bots, PercentChanceToCastInCombatBuff, 75, "The chance for a bot to attempt to cast the given spell type in combat. Default 75%.")
 RULE_INT(Bots, PercentChanceToCastHateLine, 75, "The chance for a bot to attempt to cast the given spell type in combat. Default 75%.")
 RULE_INT(Bots, PercentChanceToCastMez, 75, "The chance for a bot to attempt to cast the given spell type in combat. Default 75%.")

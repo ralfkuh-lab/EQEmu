@@ -5596,7 +5596,12 @@ float Mob::GetGroundZ(float new_x, float new_y, float z_offset)
 }
 
 //helper function for npc AI; needs to be mob:: cause we need to be able to count buffs on other clients and npcs
-int Mob::CountDispellableBuffs()
+//ds-dispelnpc (2026-11-24): a permanent buff (`DF_Permanent`, e.g. a NPC's damage shield aura Fire Elemental Aura 927) was
+//never counted, so a bot's Dispel bailed out (`Bot::AICastSpell`) although `Mob::DispelMagic` would have taken it off -
+//that function only looks at `dispel_flag` (nodispell) and at disciplines, never at the duration. On request
+//(`include_permanent`, bot dispel against a NPC, rule Bots:DispelPermanentNPCBuffs) such a buff counts too, but only if
+//Cancel Magic can really remove it (not nodispell, not a discipline). Without the request the old count comes back.
+int Mob::CountDispellableBuffs(bool include_permanent)
 {
 	int val = 0;
 	int buff_count = GetMaxTotalSlots();
@@ -5611,9 +5616,12 @@ int Mob::CountDispellableBuffs()
 		if(spells[buffs[x].spellid].good_effect == DETRIMENTAL_EFFECT)
 			continue;
 
-		if(IsValidSpell(buffs[x].spellid) && spells[buffs[x].spellid].buff_duration_formula != DF_Permanent) {
-			val++;
+		if(spells[buffs[x].spellid].buff_duration_formula == DF_Permanent) {
+			if(!include_permanent || spells[buffs[x].spellid].dispel_flag != 0 || IsDiscipline(buffs[x].spellid))
+				continue;
 		}
+
+		val++;
 	}
 	return val;
 }

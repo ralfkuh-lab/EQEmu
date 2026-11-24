@@ -103,7 +103,12 @@ bool Bot::AICastSpell(Mob* tar, uint8 chance, uint16 spell_type, uint16 sub_targ
 				return false;
 			}
 
-			if (!IsCommandedSpell() && tar->CountDispellableBuffs() <= 0) {
+			//ds-dispelnpc (2026-11-24: ChantillaX never dispelled the Fire Elemental Aura 927 of a lava guardian): a NPC buffs
+			//itself with a `DF_Permanent` spell and `Mob::CountDispellableBuffs` never counted those, so every Dispel against
+			//such a mob was skipped - although `Mob::DispelMagic` only looks at `dispel_flag` (nodispell) and at disciplines
+			//and would take the aura off. With Bots:DispelPermanentNPCBuffs (default true) the permanent buffs of a NPC that is
+			//not a pet count as well; player, pet and mercenary buffs and the count itself are untouched.
+			if (!IsCommandedSpell() && tar->CountDispellableBuffs(RuleB(Bots, DispelPermanentNPCBuffs) && tar->IsNPC() && !tar->IsPet() && !tar->IsMerc()) <= 0) {
 				return false;
 			}
 
