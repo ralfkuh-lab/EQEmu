@@ -917,6 +917,7 @@ RULE_BOOL(Bots, PursueForLineOfSight, true, "Whether a bot keeps a target it has
 RULE_BOOL(Bots, GiveUpUnreachableTarget, false, "Whether a bot that makes no progress towards its target (no path, stuck) gives the target up and follows its leader again; also keeps a bot on ^guard from running after an ^attack target out of range")
 RULE_INT(Bots, UnreachableTargetMs, 10000, "Milliseconds without progress towards the target (and, out of combat, towards the leader) after which Bots:GiveUpUnreachableTarget acts or reports")
 RULE_INT(Bots, GuardLosLeash, 0, "Units round its guard point a bot on ^guard may walk to get a line of sight to its target or to a member it heals (Bots:PursueForLineOfSight on; 0: a guard bot keeps its spot); out of combat it returns to the guard point")
+RULE_BOOL(Bots, HealUsesCasterThreshold, true, "A bot healer takes the heal HP threshold (SpellMaxThresholds min/max, RegularHeal/FastHeals/VeryFastHeals/GroupHeals/CompleteHeal/GroupCompleteHeals/HoTHeals/GroupHoTHeals) from ITSELF, not from the healed body - in and out of combat alike, so a cleric set to 80 % heals everybody below 80 %. Cures, buffs, pet heals, the per-type delay and the recast timer keep using the target's settings. false: back to the target's threshold (state before 2026-11-24)")
 RULE_CATEGORY_END()
 
 RULE_CATEGORY(Chat)

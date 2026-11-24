@@ -14519,6 +14519,22 @@ bool Bot::GetUltimateSpellTypeRecastCheck(uint16 spell_type, Mob* tar) {
 	return SpellTypeRecastCheck(spell_type);
 }
 
+// ds-casterheal (owner 2026-11-24: "Bei Lothar ist die Schwelle eingestellt auf 80 % Ziel-Hitpoints. Das muss immer gleich
+// gelten, egal ob es im Kampf ist oder im Leerlauf. ... Das habe ich extra so gemacht, weil der Kleriker die Hauptarbeit der
+// Heilung uebernehmen soll. Und nur wenn es tatsaechlich noetig ist, dann heilt der Paladin mit."). The heal threshold is a
+// setting of the HEALER, not of the healed body: a cleric set to 80 % heals everybody below 80 %, a paladin set to 60 % only
+// below 60 %. Before this, BotSpellTypeUsesTargetSettings sent the heal types to the TARGET's SpellMaxThresholds, so the
+// cleric stopped at every target's own 60 % (clients and bots at their default) although its own setting said 80 % - the group
+// sat on hitpoints while the healer's mana was full.
+// Only the HP threshold moves to the caster: cures, buffs and the pet heal types keep the target's settings (pet types take the
+// owner's, as before), and so do the per-type delay and the recast timer (`GetUltimateSpellTypeDelay`/
+// `GetUltimateSpellTypeRecastCheck`/`SetBotSpellRecastTimer`) - moving those too would change the heal pace, which nobody asked
+// for (the in-game help text of `^spelldelays` still says "based off the target's setting", and it stays true).
+// Bots:HealUsesCasterThreshold (default true) switches back to the old target-side read without a rebuild.
+static bool HealThresholdUsesCaster(uint16 spell_type) {
+	return RuleB(Bots, HealUsesCasterThreshold) && IsHealBotSpellType(spell_type) && !IsPetBotSpellType(spell_type);
+}
+
 uint8 Bot::GetUltimateSpellTypeMinThreshold(uint16 spell_type, Mob* tar) {
 	if (!TargetValidation(tar)) {
 		return GetSpellTypeMinThreshold(spell_type);
@@ -14532,7 +14548,7 @@ uint8 Bot::GetUltimateSpellTypeMinThreshold(uint16 spell_type, Mob* tar) {
 			: owner->CastToBot()->GetSpellTypeMinThreshold(GetPetBotSpellType(spell_type));
 	}
 
-	if (BotSpellTypeUsesTargetSettings(spell_type) && tar->IsOfClientBot()) {
+	if (BotSpellTypeUsesTargetSettings(spell_type) && !HealThresholdUsesCaster(spell_type) && tar->IsOfClientBot()) {
 		return tar->IsClient()
 			? tar->CastToClient()->GetSpellTypeMinThreshold(spell_type)
 			: tar->CastToBot()->GetSpellTypeMinThreshold(spell_type);
@@ -14554,7 +14570,7 @@ uint8 Bot::GetUltimateSpellTypeMaxThreshold(uint16 spell_type, Mob* tar) {
 			: owner->CastToBot()->GetSpellTypeMaxThreshold(GetPetBotSpellType(spell_type));
 	}
 
-	if (BotSpellTypeUsesTargetSettings(spell_type) && tar->IsOfClientBot()) {
+	if (BotSpellTypeUsesTargetSettings(spell_type) && !HealThresholdUsesCaster(spell_type) && tar->IsOfClientBot()) {
 		return tar->IsClient()
 			? tar->CastToClient()->GetSpellTypeMaxThreshold(spell_type)
 			: tar->CastToBot()->GetSpellTypeMaxThreshold(spell_type);

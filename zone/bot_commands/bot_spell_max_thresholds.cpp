@@ -33,8 +33,8 @@ void bot_command_spell_max_thresholds(Client* c, const Seperator* sep) {
 			"- Targeting yourself for this command will allow you to control your own settings for how bots cast on you",
 			"- All pet types are based off the pet's owner's setting",
 			"- Any remaining types use the owner's setting when a pet is the target",
-			"- All Heals, Cures, Buffs (DS and resists included) are based off the target's setting, not the caster",
-			"- e.g., BotA is healing BotB using BotB's settings",
+			"- All Heals are based off the HEALER's setting (in and out of combat alike), not the target's; Cures, Buffs (DS and resists included) are based off the target's setting",
+			"- e.g., BotA is healing BotB using BotA's heal threshold, but BotB's cure/buff threshold (Bots:HealUsesCasterThreshold off: BotB's heal threshold too)",
 		};
 		p.example_format =
 		{
