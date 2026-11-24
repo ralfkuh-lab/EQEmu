@@ -17,6 +17,8 @@
 */
 #include "bot.h"
 
+#include <algorithm>
+
 #include "common/bot_origin_state.h"
 #include "common/botorigin_test_hooks.h"
 #include "zone/bot_origin_xp.h"
@@ -8289,7 +8291,28 @@ bool Bot::AttemptCloseBeneficialSpells(uint16 spell_type) {
 	bool result = false;
 	Mob* tar = nullptr;
 
-	for (Mob* m : GetSpellTargetList(RuleB(Bots, CrossRaidBuffingAndHealing))) {
+	std::vector<Mob*> spell_targets = GetSpellTargetList(RuleB(Bots, CrossRaidBuffingAndHealing));
+
+	// ds-heallowest (owner 2026-11-24, live: ChanX died at 8 % while LotharX healed ChongX): the loop below heals the FIRST
+	// member in slot order that is below the threshold and stops at the first success, so a member that was barely hurt took
+	// the cast while the one at 8 % kept dying (the group order is JanariaX, LotharX, ChongX, ChanX, ... - ChongX always
+	// came first). For the heal types the candidates are ordered by hitpoints now: the most hurt member is tried first and,
+	// once healed, the next one. Buffs, cures and the remaining types keep the slot order - they are one spell per member and
+	// have no priority. A corpse (HP <= 0) sorts last so it never takes the turn of a living member.
+	if (IsHealBotSpellType(spell_type)) {
+		std::stable_sort(
+			spell_targets.begin(),
+			spell_targets.end(),
+			[](Mob* left, Mob* right) {   // stable: members at the same hitpoints keep their slot order
+				const float left_hp = (left && left->GetHP() > 0) ? left->GetHPRatio() : 101.0f;
+				const float right_hp = (right && right->GetHP() > 0) ? right->GetHPRatio() : 101.0f;
+
+				return left_hp < right_hp;
+			}
+		);
+	}
+
+	for (Mob* m : spell_targets) {
 		tar = m;
 
 		if (!tar) {
