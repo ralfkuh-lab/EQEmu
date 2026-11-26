@@ -19,6 +19,7 @@
 
 #include "common/eqemu_logsys.h"
 #include "common/events/player_event_logs.h"
+#include "common/classes.h"
 #include "common/evolving_items.h"
 #include "common/repositories/character_corpse_items_repository.h"
 #include "common/strings.h"
@@ -1198,8 +1199,16 @@ bool Client::AutoPutLootInInventory(EQ::ItemInstance& inst, bool try_worn, bool 
 {
 	// #1: Try to auto equip
 	if (try_worn && inst.IsEquipable(GetBaseRace(), GetClass()) && inst.GetItem()->ReqLevel <= level && (!inst.GetItem()->Attuneable || inst.IsAttuned()) && inst.GetItem()->ItemType != EQ::item::ItemTypeAugmentation) {
+		// ds-monkloot (owner 2026-11-26): a monk fights with his FISTS - the server's loot auto-equip put a looted weapon into the empty
+		// Primary/Secondary and the bare-hand damage was gone (live: Bruce, MNK 50, carried a Fine Steel Great Staff that way). The two hand
+		// slots stay empty for a monk unless the item IS a hand-to-hand weapon (itemtype 45, `ItemTypeMartial`): those are the monk's own.
+		// The range slot keeps its auto-equip (a bow, a thrown item), every other class is untouched.
+		const bool monk_bare_hands = GetClass() == Class::Monk && inst.GetItem()->ItemType != EQ::item::ItemTypeMartial;
 		for (int16 i = EQ::invslot::EQUIPMENT_BEGIN; i <= EQ::invslot::EQUIPMENT_END; i++) {
 			if ((((uint64)1 << i) & GetInv().GetLookup()->PossessionsBitmask) == 0)
+				continue;
+
+			if (monk_bare_hands && (i == EQ::invslot::slotPrimary || i == EQ::invslot::slotSecondary))
 				continue;
 
 			if (!m_inv[i]) {
