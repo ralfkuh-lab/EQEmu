@@ -55,6 +55,9 @@ RULE_INT(Character, CorpseResTime, 10800000, "Time after which the corpse can no
 RULE_INT(Character, DuelCorpseResTime, 600000, "Time before cant res corpse after a duel (milliseconds) DEFAULT: 600000 (10 Minutes)")
 RULE_INT(Character, CorpseOwnerOnlineCheckTime, 300, "How often corpse will check if its owner is online DEFAULT: 300 (5 minutes)")
 RULE_BOOL(Character, LeaveCorpses, true, "Setting whether you leave a corpse behind")
+// ds-noautoequip (owner 2026-11-26 ~11:05: "NIEMAND soll irgendwas automatisch anlegen."): off = a looted, summoned, rewarded or bought item never
+// goes into a WORN slot by itself (cursor/bags through the caller's fallback); on = upstream's auto-equip. This fork's default is off.
+RULE_BOOL(Character, AutoEquipLoot, false, "Auto-equip a looted/summoned/bought item into an empty worn slot (off: it goes to the cursor/inventory)")
 RULE_BOOL(Character, LeaveNakedCorpses, false, "Setting whether you leave a corpse without items")
 RULE_INT(Character, MaxDraggedCorpses, 2, "Maximum number of corpses you can drag at once")
 RULE_REAL(Character, DragCorpseDistance, 400, "If a player is using /corpsedrag and moving, the corpse will not move until the player exceeds this distance")

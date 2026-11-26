@@ -1197,18 +1197,19 @@ bool Client::TryStacking(EQ::ItemInstance* item, uint8 type, bool try_worn, bool
 // The change will be saved to the database
 bool Client::AutoPutLootInInventory(EQ::ItemInstance& inst, bool try_worn, bool try_cursor, LootItem** bag_item_data)
 {
+	// ds-noautoequip (owner 2026-11-26 ~11:05: "Er soll überhaupt keine Waffen anlegen. NIEMAND soll irgendwas automatisch anlegen."): this function
+	// is the ONE place that puts an item into a WORN slot by itself - the corpse loot (corpse.cpp), a summoned item or quest reward and a merchant
+	// purchase (client_packet.cpp) all call it. With `Character:AutoEquipLoot` off (this fork's default) it never does: `try_worn` is dropped and
+	// the item goes to the cursor/inventory through the caller's own fallback, for every class and every item - nothing is lost, nothing is worn
+	// unasked. On (upstream's behaviour) the auto-equip below works as it always did; the ds-monkloot special case for a monk's hands is gone with
+	// it (it was a half patch of exactly this rule).
+	if (try_worn && !RuleB(Character, AutoEquipLoot)) {
+		try_worn = false;
+	}
 	// #1: Try to auto equip
 	if (try_worn && inst.IsEquipable(GetBaseRace(), GetClass()) && inst.GetItem()->ReqLevel <= level && (!inst.GetItem()->Attuneable || inst.IsAttuned()) && inst.GetItem()->ItemType != EQ::item::ItemTypeAugmentation) {
-		// ds-monkloot (owner 2026-11-26): a monk fights with his FISTS - the server's loot auto-equip put a looted weapon into the empty
-		// Primary/Secondary and the bare-hand damage was gone (live: Bruce, MNK 50, carried a Fine Steel Great Staff that way). The two hand
-		// slots stay empty for a monk unless the item IS a hand-to-hand weapon (itemtype 45, `ItemTypeMartial`): those are the monk's own.
-		// The range slot keeps its auto-equip (a bow, a thrown item), every other class is untouched.
-		const bool monk_bare_hands = GetClass() == Class::Monk && inst.GetItem()->ItemType != EQ::item::ItemTypeMartial;
 		for (int16 i = EQ::invslot::EQUIPMENT_BEGIN; i <= EQ::invslot::EQUIPMENT_END; i++) {
 			if ((((uint64)1 << i) & GetInv().GetLookup()->PossessionsBitmask) == 0)
-				continue;
-
-			if (monk_bare_hands && (i == EQ::invslot::slotPrimary || i == EQ::invslot::slotSecondary))
 				continue;
 
 			if (!m_inv[i]) {
