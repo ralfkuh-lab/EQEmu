@@ -4252,8 +4252,10 @@ bool Mob::SpellOnTarget(
 									pBasicGroup == pBasicGroupTargetPet
 								)
 							) || //Basic Group
+							// ds-groupspell (Sol review: the raid comparison alone let a BOT of ANOTHER raid through on a matching sub-group
+							// number - `nGroup`/`nGroupTarget` are only the number). Same raid AND the same valid sub-group: one identity check.
 							(
-								nGroup != cnWTF &&
+								nGroup != cnWTF && pRaid != nullptr && pRaid == pRaidTarget &&
 								(
 									nGroup == nGroupTarget ||
 									nGroup == nGroupTargetPet
