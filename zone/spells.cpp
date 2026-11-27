@@ -4212,6 +4212,20 @@ bool Mob::SpellOnTarget(
 					}
 				}
 
+				// ds-groupspell (owner 2026-11-27 ~16:30; Sol's analysis .herd/sol-buffloop.md §2, live: Share Wolf Form 428 - a group-only spell -
+				// landing on the druid but refused for all five bot members of his group): the target's GROUP was resolved for clients only
+				// (`spelltar->IsClient()`), so a BOT member of the caster's own group had no group pointer and every goodEffect=2 spell
+				// (BENEFICIAL_EFFECT_GROUP_ONLY: Share Wolf Form, Bind Affinity, Tiny Companion up to 50) failed the group check with
+				// SPELL_NO_HOLD. The group of a bot target is resolved like a client's - by mob (`GetGroupByMob` finds the bot's group) and
+				// its raid group by the raid the bot's NAME stands in (Raid::GetGroup(name), as zone/bot_raid.cpp does).
+				if (!spelltar->IsClient() && spelltar->IsBot()) {
+					pBasicGroupTarget = entity_list.GetGroupByMob(spelltar);
+					if (auto raid = entity_list.GetRaidByBotName(spelltar->GetName())) {
+						pRaidTarget = raid;
+						nGroupTarget = raid->GetGroup(spelltar->GetName()) + 1;
+					}
+				}
+
 				if (spelltar->IsPet()) {
 					Mob *owner = spelltar->GetOwner();
 					if (owner->IsClient()) {
@@ -4229,13 +4243,8 @@ bool Mob::SpellOnTarget(
 					(!IsAllianceSpell(spell_id) && !IsBeneficialAllowed(spelltar)) ||
 					(IsGroupOnlySpell(spell_id) &&
 						!(
-							// nU-botbind2: Bind Affinity on a linked bot (<Name>X) of the caster's own group (pBasicGroupTarget is only set for client targets)
-							(
-								pBasicGroup &&
-								IsEffectInSpell(spell_id, SpellEffect::BindAffinity) &&
-								spelltar->IsBot() && spelltar->CastToBot()->IsLinkedBot() &&
-								pBasicGroup == entity_list.GetGroupByMob(spelltar)
-							) ||
+							// (ds-groupspell: nU-botbind2's Bind-Affinity exception is gone - a bot of the caster's group is a group member like a
+							// client now (the target group is resolved above), so the general Basic/Raid comparisons below cover it)
 							(
 								pBasicGroup &&
 								(
