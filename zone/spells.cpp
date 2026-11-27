@@ -4252,13 +4252,14 @@ bool Mob::SpellOnTarget(
 									pBasicGroup == pBasicGroupTargetPet
 								)
 							) || //Basic Group
-							// ds-groupspell (Sol review: the raid comparison alone let a BOT of ANOTHER raid through on a matching sub-group
-							// number - `nGroup`/`nGroupTarget` are only the number). Same raid AND the same valid sub-group: one identity check.
+							// ds-groupspell (Sol/Opus review): the raid identity must match for the TARGET's own raid and for a PET'S OWNER raid
+							// separately - one `pRaid == pRaidTarget` over both branches dropped pets of raid members (`pRaidTarget` is null for
+							// a pet, only `pRaidTargetPet` is set), and comparing the number alone let a bot of another raid through.
 							(
-								nGroup != cnWTF && pRaid != nullptr && pRaid == pRaidTarget &&
+								nGroup != cnWTF && pRaid != nullptr &&
 								(
-									nGroup == nGroupTarget ||
-									nGroup == nGroupTargetPet
+									(pRaid == pRaidTarget && nGroup == nGroupTarget) ||
+									(pRaid == pRaidTargetPet && nGroup == nGroupTargetPet)
 								)
 							) || //Raid group
 							spelltar == GetPet() //should be able to cast grp spells on self and pet despite grped status.
