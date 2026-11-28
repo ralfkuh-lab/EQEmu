@@ -1,0 +1,134 @@
+/*	EQEmu: EQEmulator
+
+	Copyright (C) 2001-2026 EQEmu Development Team
+
+	This program is free software; you can redistribute it and/or modify
+	it under the terms of the GNU General Public License as published by
+	the Free Software Foundation; either version 3 of the License, or
+	(at your option) any later version.
+
+	This program is distributed in the hope that it will be useful,
+	but WITHOUT ANY WARRANTY; without even the implied warranty of
+	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+	GNU General Public License for more details.
+
+	You should have received a copy of the GNU General Public License
+	along with this program. If not, see <http://www.gnu.org/licenses/>.
+*/
+#include "common/strings.h"
+#include "zone/bot_command.h"
+#include "zone/client.h"
+#include "zone/entity.h"
+#include "zone/groups.h"
+#include "zone/raids.h"
+
+#include <unordered_set>
+#include <vector>
+
+void bot_command_raid_group(Client *c, const Seperator *sep)
+{
+	if (!c) {
+		return;
+	}
+	if (helper_command_alias_fail(c, "bot_command_raid_group", sep->arg[0], "raidgroup")) {
+		return;
+	}
+	if (helper_is_help_or_usage(sep->arg[1])) {
+		c->Message(Chat::White, "usage: %s <bot1> [<bot2> ... <bot%u>]", sep->arg[0], MAX_GROUP_MEMBERS);
+		return;
+	}
+
+	std::vector<std::string> names;
+	std::unordered_set<std::string> seen;
+	for (uint16 i = 1; i <= sep->argnum; ++i) {
+		if (!sep->arg[i] || sep->arg[i][0] == '\0') {
+			continue;
+		}
+		if (names.size() >= MAX_GROUP_MEMBERS) {
+			c->Message(Chat::Red, "You can add at most %u bots to a single raid group.", MAX_GROUP_MEMBERS);
+			return;
+		}
+		std::string key = Strings::ToLower(sep->arg[i]);
+		if (!seen.insert(key).second) {
+			c->Message(Chat::Red, "Duplicate bot name '%s' in raidgroup list.", sep->arg[i]);
+			return;
+		}
+		names.emplace_back(sep->arg[i]);
+	}
+
+	if (names.empty()) {
+		c->Message(Chat::White, "usage: %s <bot1> [<bot2> ... <bot%u>]", sep->arg[0], MAX_GROUP_MEMBERS);
+		return;
+	}
+
+	std::vector<Bot*> bots;
+	bots.reserve(names.size());
+	for (const auto& name : names) {
+		Bot* b = entity_list.GetBotByBotName(name);
+		if (!b) {
+			c->Message(Chat::Red, "%s is not currently spawned in this zone.", name.c_str());
+			return;
+		}
+		if (b->GetControllerCharacterID() != c->CharacterID() || b->GetBotOwner() != c) {
+			c->Message(Chat::Red, "You do not control %s.", b->GetCleanName());
+			return;
+		}
+		if (b->GetGroup()) {
+			c->Message(Chat::Red, "%s is already in a group.", b->GetCleanName());
+			return;
+		}
+		if (b->IsRaidGrouped() || entity_list.GetRaidByBotName(b->GetName())) {
+			c->Message(Chat::Red, "%s is already in a raid.", b->GetCleanName());
+			return;
+		}
+		bots.push_back(b);
+	}
+
+	Raid* raid = entity_list.GetRaidByClient(c);
+	Group* g_invitor = c->GetGroup();
+
+	if (raid) {
+		if (static_cast<size_t>(raid->RaidCount()) + bots.size() > MAX_RAID_MEMBERS) {
+			c->Message(Chat::Red, "Not enough space in the raid (%u/%u members).", raid->RaidCount(), MAX_RAID_MEMBERS);
+			return;
+		}
+		const uint32 free_gid = raid->GetFreeGroup();
+		if (free_gid == RAID_GROUPLESS || free_gid >= MAX_RAID_GROUPS) {
+			c->Message(Chat::Red, "No free raid subgroup is available (all %u raid groups are occupied).", MAX_RAID_GROUPS);
+			return;
+		}
+	} else {
+		const size_t caller_count = g_invitor ? g_invitor->GroupCount() : 1;
+		if (caller_count + bots.size() > MAX_RAID_MEMBERS) {
+			c->Message(Chat::Red, "Not enough space in the raid (max %u members).", MAX_RAID_MEMBERS);
+			return;
+		}
+		raid = new Raid(c);
+		entity_list.AddRaid(raid);
+		raid->SetRaidDetails();
+
+		if (g_invitor) {
+			Bot::ProcessBotGroupAdd(g_invitor, raid, nullptr, true, true);
+		} else {
+			raid->SendRaidCreate(c);
+			raid->AddMember(c, 0, true, true, true);
+			raid->SendMakeLeaderPacketTo(c->GetName(), c);
+			raid->SendBulkRaid(c);
+			if (raid->IsLocked()) {
+				raid->SendRaidLockTo(c);
+			}
+		}
+	}
+
+	const uint32 free_gid = raid->GetFreeGroup();
+	if (free_gid == RAID_GROUPLESS || free_gid >= MAX_RAID_GROUPS) {
+		c->Message(Chat::Red, "No free raid subgroup is available (all %u raid groups are occupied).", MAX_RAID_GROUPS);
+		return;
+	}
+
+	for (size_t i = 0; i < bots.size(); ++i) {
+		raid->AddBot(bots[i], free_gid, false, i == 0, false);
+	}
+	raid->GroupUpdate(free_gid);
+	c->Message(Chat::White, "Added %zu bot(s) to raid group %u.", bots.size(), free_gid + 1);
+}
