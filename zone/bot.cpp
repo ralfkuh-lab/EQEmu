@@ -597,6 +597,9 @@ Bot::~Bot() {
 	// (hy-originghost, live 2026-11-28: Process() dropped it after its controller died) and is saved and released now.
 	// A zone that crashes still leaves the row locked (World FindOrphans).
 	if (m_origin_session) {
+		// the controller may already be freed (zone shutdown: EntityList::Clear deletes mob_list in any order, bot_list is
+		// empty so ProcessBotOwnerRefDelete never reached this bot); save and release work by ids and session alone
+		SetBotOwner(nullptr);
 		if (m_origin_spawned) {
 			LogInfo("Linked bot [{}]: removed without Camp/Zone, its origin reservation is released now (session {})", GetCleanName(), m_origin_session);
 		}
