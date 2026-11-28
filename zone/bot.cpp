@@ -592,10 +592,16 @@ void Bot::RemoveDeathCorpse(uint32 corpse_id)
 }
 
 Bot::~Bot() {
-	// a bot that was never spawned (load or Spawn failed) gives its reservation back; a spawned one is released by
-	// Depop after its final save — a zone that dies instead leaves the row locked (recovery SQL, never automatic)
-	if (!m_origin_spawned) {
-		ReleaseOriginReservation(true);   // nothing was ever written for this spawn attempt
+	// a bot that was never spawned (load or Spawn failed) gives its reservation back. A spawned one is released by
+	// Camp()/Zone() (also death and handoff), which clear m_origin_session; one that still holds it here ended another way
+	// (hy-originghost, live 2026-11-28: Process() dropped it after its controller died) and is saved and released now.
+	// A zone that crashes still leaves the row locked (World FindOrphans).
+	if (m_origin_session) {
+		if (m_origin_spawned) {
+			LogInfo("Linked bot [{}]: removed without Camp/Zone, its origin reservation is released now (session {})", GetCleanName(), m_origin_session);
+		}
+		const bool saved = !m_origin_spawned || Save();
+		ReleaseOriginReservation(saved);
 	}
 
 	AI_Stop();
@@ -1925,7 +1931,8 @@ bool Bot::IsValidName(std::string& name)
 bool Bot::Save()
 {
 	auto bot_owner = GetBotOwner();
-	if (!bot_owner)
+	// a reserved (linked) bot is saved by its ids even without the owner pointer: ~Bot's release needs this final save
+	if (!bot_owner && !HasOriginReservation())
 		return false;
 
 	// nS-botorigin2: the result is the AND of every required write of this save (bot row, buffs, timers, stance,
@@ -1959,7 +1966,9 @@ bool Bot::Save()
 	}
 
 	if (!SavePet()) {
-		bot_owner->Message(Chat::White, "Failed to save pet for '%s'", GetCleanName());
+		if (bot_owner) {
+			bot_owner->Message(Chat::White, "Failed to save pet for '%s'", GetCleanName());
+		}
 		all_saved = false;
 	}
 
@@ -2152,7 +2161,7 @@ bool Bot::SavePet()
 	}
 
 	auto bot_owner = GetBotOwner();
-	if (!bot_owner) {
+	if (!bot_owner && !HasOriginReservation()) {
 		return false;
 	}
 
