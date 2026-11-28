@@ -92,10 +92,31 @@ void bot_command_raid_group(Client *c, const Seperator *sep)
 			c->Message(Chat::Red, "Not enough space in the raid (%u/%u members).", raid->RaidCount(), MAX_RAID_MEMBERS);
 			return;
 		}
-		const uint32 free_gid = raid->GetFreeGroup();
-		if (free_gid == RAID_GROUPLESS || free_gid >= MAX_RAID_GROUPS) {
-			c->Message(Chat::Red, "No free raid subgroup is available (all %u raid groups are occupied).", MAX_RAID_GROUPS);
+		const uint32 caller_gid = raid->GetGroup(c);
+		const bool caller_groupless = (caller_gid == RAID_GROUPLESS || caller_gid >= MAX_RAID_GROUPS);
+		uint32 free_groups = 0;
+		for (uint32 gid = 0; gid < MAX_RAID_GROUPS; ++gid) {
+			if (raid->GroupCount(gid) == 0) {
+				++free_groups;
+			}
+		}
+		if (free_groups < (caller_groupless ? 2U : 1U)) {
+			if (caller_groupless) {
+				c->Message(Chat::Red, "Not enough free raid subgroups available (need one for you and one for the bots).");
+			} else {
+				c->Message(Chat::Red, "No free raid subgroup is available (all %u raid groups are occupied).", MAX_RAID_GROUPS);
+			}
 			return;
+		}
+		if (caller_groupless) {
+			const uint32 caller_new_gid = raid->GetFreeGroup();
+			if (caller_new_gid == RAID_GROUPLESS || caller_new_gid >= MAX_RAID_GROUPS) {
+				c->Message(Chat::Red, "No free raid subgroup available for you.");
+				return;
+			}
+			raid->MoveMember(c->GetName(), caller_new_gid);
+			raid->SetGroupLeader(c->GetName(), true);
+			raid->GroupUpdate(caller_new_gid);
 		}
 	} else {
 		const size_t caller_count = g_invitor ? g_invitor->GroupCount() : 1;
