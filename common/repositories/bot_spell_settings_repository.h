@@ -77,11 +77,12 @@ public:
 
 		auto results = db.QueryDatabase(
 			fmt::format(
-				"UPDATE {} SET {} WHERE `bot_id` = {} AND `spell_id` = {}",
+				"UPDATE {} SET {} WHERE `bot_id` = {} AND `spell_id` = {} AND `spell_type` = {}",
 				TableName(),
 				Strings::Implode(", ", v),
 				e.bot_id,
-				e.spell_id
+				e.spell_id,
+				e.spell_type
 			)
 		);
 

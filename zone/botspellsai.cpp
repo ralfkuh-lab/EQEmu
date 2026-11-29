@@ -2340,7 +2340,7 @@ bool Bot::AI_AddBotSpells(uint32 bot_spell_id) {
 					}
 				}
 
-				const auto& bs = GetBotSpellSetting(e.spellid);
+				const auto& bs = GetBotSpellSetting(e.spellid, static_cast<uint16>(e.type));
 				if (bs) {
 					if (!bs->is_enabled) {
 						continue;
@@ -2447,7 +2447,7 @@ bool Bot::AI_AddBotSpells(uint32 bot_spell_id) {
 				}
 			}
 
-			const auto& bs = GetBotSpellSetting(e.spellid);
+			const auto& bs = GetBotSpellSetting(e.spellid, static_cast<uint16>(e.type));
 			if (bs) {
 				if (!bs->is_enabled) {
 					continue;
@@ -2529,7 +2529,7 @@ bool Bot::AI_AddBotSpells(uint32 bot_spell_id) {
 
 		// the hp band as the list builders above use it (bot_spell_settings override the entry)
 		const auto slot_of = [this](const DBbotspells_entries_Struct* e) {
-			const auto* s = GetBotSpellSetting(e->spellid);
+			const auto* s = GetBotSpellSetting(e->spellid, static_cast<uint16>(e->type));
 			return std::make_tuple(
 				static_cast<uint32>(e->type), static_cast<int>(s ? s->min_hp : e->min_hp), static_cast<int>(s ? s->max_hp : e->max_hp)
 			);
@@ -2557,7 +2557,7 @@ bool Bot::AI_AddBotSpells(uint32 bot_spell_id) {
 				continue;
 			}
 
-			const auto* blocked_setting = GetBotSpellSetting(blocked->spellid);
+			const auto* blocked_setting = GetBotSpellSetting(blocked->spellid, static_cast<uint16>(blocked->type));
 			if (blocked_setting && !blocked_setting->is_enabled) {
 				continue;      // switched off on purpose: no replacement either
 			}
@@ -2582,7 +2582,7 @@ bool Bot::AI_AddBotSpells(uint32 bot_spell_id) {
 					continue;
 				}
 
-				const auto* cs = GetBotSpellSetting(c->spellid);
+				const auto* cs = GetBotSpellSetting(c->spellid, static_cast<uint16>(c->type));
 				if (cs && !cs->is_enabled) {
 					continue;
 				}
@@ -2598,7 +2598,7 @@ bool Bot::AI_AddBotSpells(uint32 bot_spell_id) {
 
 			served.insert(slot);
 			used.insert(best->spellid);
-			const auto* bs = GetBotSpellSetting(best->spellid);
+			const auto* bs = GetBotSpellSetting(best->spellid, static_cast<uint16>(best->type));
 			if (!bs && GetBotEnforceSpellSetting()) {
 				AddSpellToBotEnforceList(
 					best->priority, best->spellid, best->type, best->manacost, best->recast_delay, best->resist_adjust,

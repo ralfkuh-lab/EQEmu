@@ -17,6 +17,36 @@
 */
 #include "zone/bot_command.h"
 
+// op-spelltype (owner 2026-11-29): a spell setting belongs to one spell in one type group. The commands take the type as an optional
+// last argument; without it they act on every type the spell has in the class list (add) or every setting row of the spell (the rest).
+static std::vector<uint16> spell_setting_types(Bot* b, const Seperator* sep, int arg, uint16 spell_id, bool add)
+{
+	if (sep->IsNumber(arg)) {
+		return { static_cast<uint16>(Strings::ToUnsignedInt(sep->arg[arg])) };
+	}
+
+	if (!add) {
+		return b->GetBotSpellSettingTypes(spell_id);
+	}
+
+	auto types = b->GetBotSpellListTypes(spell_id);
+	if (types.empty()) {
+		types.push_back(BOT_SPELL_SETTING_NO_TYPE);
+	}
+
+	return types;
+}
+
+static std::string spell_setting_type_names(const std::vector<uint16>& types)
+{
+	std::vector<std::string> names;
+	for (const auto t : types) {
+		names.push_back(t == BOT_SPELL_SETTING_NO_TYPE ? "none" : fmt::format("{} ({})", Bot::GetSpellTypeNameByID(t), t));
+	}
+
+	return Strings::Implode(", ", names);
+}
+
 void bot_command_spell_list(Client* c, const Seperator *sep)
 {
 	if (helper_command_alias_fail(c, "bot_command_spell_list", sep->arg[0], "spells")) {
@@ -59,7 +89,7 @@ void bot_command_spell_settings_add(Client *c, const Seperator *sep)
 		c->Message(
 			Chat::White,
 			fmt::format(
-				"Usage: {} [Spell ID] [Priority] [Min HP] [Max HP]",
+				"Usage: {} [Spell ID] [Priority] [Min HP] [Max HP] [Spell Type] (type optional: without it every type of the spell in the class list)",
 				sep->arg[0]
 			).c_str()
 		);
@@ -103,7 +133,14 @@ void bot_command_spell_settings_add(Client *c, const Seperator *sep)
 		return;
 	}
 
-	if (my_bot->GetBotSpellSetting(spell_id)) {
+	std::vector<uint16> types;
+	for (const auto t : spell_setting_types(my_bot, sep, 5, spell_id, true)) {
+		if (!my_bot->GetBotSpellSetting(spell_id, t)) {
+			types.push_back(t);
+		}
+	}
+
+	if (types.empty()) {
 		c->Message(
 			Chat::White,
 			fmt::format(
@@ -127,15 +164,17 @@ void bot_command_spell_settings_add(Client *c, const Seperator *sep)
 	bs.min_hp = min_hp;
 	bs.max_hp = max_hp;
 
-	if (!my_bot->AddBotSpellSetting(spell_id, &bs)) {
-		c->Message(
-			Chat::White,
-			fmt::format(
-				"Failed to add spell setting for {}.",
-				my_bot->GetCleanName()
-			).c_str()
-		);
-		return;
+	for (const auto t : types) {
+		if (!my_bot->AddBotSpellSetting(spell_id, t, &bs)) {
+			c->Message(
+				Chat::White,
+				fmt::format(
+					"Failed to add spell setting for {}.",
+					my_bot->GetCleanName()
+				).c_str()
+			);
+			return;
+		}
 	}
 
 	my_bot->AI_AddBotSpells(my_bot->GetBotSpellID());
@@ -151,9 +190,10 @@ void bot_command_spell_settings_add(Client *c, const Seperator *sep)
 	c->Message(
 		Chat::White,
 		fmt::format(
-			"Spell Setting Added | Spell: {} ({}) ",
+			"Spell Setting Added | Spell: {} ({}) | Type: {}",
 			spells[spell_id].name,
-			spell_id
+			spell_id,
+			spell_setting_type_names(types)
 		).c_str()
 	);
 
@@ -177,7 +217,7 @@ void bot_command_spell_settings_delete(Client *c, const Seperator *sep)
 		c->Message(
 			Chat::White,
 			fmt::format(
-				"Usage: {} [Spell ID]",
+				"Usage: {} [Spell ID] [Spell Type] (type optional: without it every setting row of the spell)",
 				sep->arg[0]
 			).c_str()
 		);
@@ -198,7 +238,7 @@ void bot_command_spell_settings_delete(Client *c, const Seperator *sep)
 		c->Message(
 			Chat::White,
 			fmt::format(
-				"Usage: {} [Spell ID]",
+				"Usage: {} [Spell ID] [Spell Type] (type optional: without it every setting row of the spell)",
 				sep->arg[0]
 			).c_str()
 		);
@@ -218,7 +258,13 @@ void bot_command_spell_settings_delete(Client *c, const Seperator *sep)
 		return;
 	}
 
-	if (!my_bot->DeleteBotSpellSetting(spell_id)) {
+	const auto types = spell_setting_types(my_bot, sep, 2, spell_id, false);
+	bool deleted = !types.empty();
+	for (const auto t : types) {
+		deleted = my_bot->DeleteBotSpellSetting(spell_id, t) && deleted;
+	}
+
+	if (!deleted) {
 		c->Message(
 			Chat::White,
 			fmt::format(
@@ -242,9 +288,10 @@ void bot_command_spell_settings_delete(Client *c, const Seperator *sep)
 	c->Message(
 		Chat::White,
 		fmt::format(
-			"Spell Setting Deleted | Spell: {} ({})",
+			"Spell Setting Deleted | Spell: {} ({}) | Type: {}",
 			spells[spell_id].name,
-			spell_id
+			spell_id,
+			spell_setting_type_names(types)
 		).c_str()
 	);
 }
@@ -285,7 +332,7 @@ void bot_command_spell_settings_toggle(Client *c, const Seperator *sep)
 		c->Message(
 			Chat::White,
 			fmt::format(
-				"Usage: {} [Spell ID] [Toggle]",
+				"Usage: {} [Spell ID] [Toggle] [Spell Type] (type optional: without it every setting row of the spell)",
 				sep->arg[0]
 			).c_str()
 		);
@@ -306,7 +353,7 @@ void bot_command_spell_settings_toggle(Client *c, const Seperator *sep)
 		c->Message(
 			Chat::White,
 			fmt::format(
-				"Usage: {} [Spell ID] [Toggle]",
+				"Usage: {} [Spell ID] [Toggle] [Spell Type] (type optional: without it every setting row of the spell)",
 				sep->arg[0]
 			).c_str()
 		);
@@ -331,28 +378,35 @@ void bot_command_spell_settings_toggle(Client *c, const Seperator *sep)
 			atobool(sep->arg[2])
 	);
 
-	auto obs = my_bot->GetBotSpellSetting(spell_id);
-	if (!obs) {
+	const auto types = spell_setting_types(my_bot, sep, 3, spell_id, false);
+	if (types.empty()) {
 		return;
 	}
 
-	BotSpellSetting bs;
+	for (const auto t : types) {
+		auto obs = my_bot->GetBotSpellSetting(spell_id, t);
+		if (!obs) {
+			return;
+		}
 
-	bs.priority = obs->priority;
-	bs.min_hp = obs->min_hp;
-	bs.max_hp = obs->max_hp;
-	bs.is_enabled = toggle;
+		BotSpellSetting bs;
 
-	if (!my_bot->UpdateBotSpellSetting(spell_id, &bs)) {
-		c->Message(
-			Chat::White,
-			fmt::format(
-				"Failed to {}able spell for {}.",
-				toggle ? "en" : "dis",
-				my_bot->GetCleanName()
-			).c_str()
-		);
-		return;
+		bs.priority = obs->priority;
+		bs.min_hp = obs->min_hp;
+		bs.max_hp = obs->max_hp;
+		bs.is_enabled = toggle;
+
+		if (!my_bot->UpdateBotSpellSetting(spell_id, t, &bs)) {
+			c->Message(
+				Chat::White,
+				fmt::format(
+					"Failed to {}able spell for {}.",
+					toggle ? "en" : "dis",
+					my_bot->GetCleanName()
+				).c_str()
+			);
+			return;
+		}
 	}
 
 	my_bot->AI_AddBotSpells(my_bot->GetBotSpellID());
@@ -369,10 +423,11 @@ void bot_command_spell_settings_toggle(Client *c, const Seperator *sep)
 	c->Message(
 		Chat::White,
 		fmt::format(
-			"Spell {}abled | Spell: {} ({})",
+			"Spell {}abled | Spell: {} ({}) | Type: {}",
 			toggle ? "En" : "Dis",
 			spells[spell_id].name,
-			spell_id
+			spell_id,
+			spell_setting_type_names(types)
 		).c_str()
 	);
 }
@@ -387,7 +442,7 @@ void bot_command_spell_settings_update(Client *c, const Seperator *sep)
 		c->Message(
 			Chat::White,
 			fmt::format(
-				"Usage: {} [Spell ID] [Priority] [Min HP] [Max HP] or {} [Spell ID] byname [Bot Name] (the bot reads its saved spell settings again)",
+				"Usage: {} [Spell ID] [Priority] [Min HP] [Max HP] [Spell Type] or {} [Spell ID] byname [Bot Name] [Spell Type] (the bot reads its saved spell settings again; type optional: without it every setting row of the spell)",
 				sep->arg[0],
 				sep->arg[0]
 			).c_str()
@@ -414,7 +469,18 @@ void bot_command_spell_settings_update(Client *c, const Seperator *sep)
 		for (auto my_bot : sbl) {
 			my_bot->LoadBotSpellSettings();
 			my_bot->AI_AddBotSpells(my_bot->GetBotSpellID());
-			const auto* bs = my_bot->GetBotSpellSetting(spell_id);
+			std::vector<std::string> rows;
+			for (const auto t : spell_setting_types(my_bot, sep, 4, spell_id, false)) {
+				const auto* bs = my_bot->GetBotSpellSetting(spell_id, t);
+				rows.push_back(
+					fmt::format(
+						"{}: {}",
+						spell_setting_type_names({t}),
+						bs ? fmt::format("{}, priority {}, health {}", bs->is_enabled ? "enabled" : "disabled", bs->priority, my_bot->GetHPString(bs->min_hp, bs->max_hp)) : "the class list applies"
+					)
+				);
+			}
+
 			c->Message(
 				Chat::Green,
 				fmt::format(
@@ -422,7 +488,7 @@ void bot_command_spell_settings_update(Client *c, const Seperator *sep)
 					my_bot->GetCleanName(),
 					spells[spell_id].name,
 					spell_id,
-					bs ? fmt::format("{}, priority {}, health {}", bs->is_enabled ? "enabled" : "disabled", bs->priority, my_bot->GetHPString(bs->min_hp, bs->max_hp)) : "the class list applies"
+					rows.empty() ? std::string("the class list applies") : Strings::Implode("; ", rows)
 				).c_str()
 			);
 		}
@@ -446,7 +512,7 @@ void bot_command_spell_settings_update(Client *c, const Seperator *sep)
 		c->Message(
 			Chat::White,
 			fmt::format(
-				"Usage: {} [Spell ID] [Priority] [Min HP] [Max HP]",
+				"Usage: {} [Spell ID] [Priority] [Min HP] [Max HP] [Spell Type] (type optional: without it every setting row of the spell)",
 				sep->arg[0]
 			).c_str()
 		);
@@ -476,7 +542,13 @@ void bot_command_spell_settings_update(Client *c, const Seperator *sep)
 	bs.min_hp = min_hp;
 	bs.max_hp = max_hp;
 
-	if (!my_bot->UpdateBotSpellSetting(spell_id, &bs)) {
+	const auto types = spell_setting_types(my_bot, sep, 5, spell_id, false);
+	bool updated = !types.empty();
+	for (const auto t : types) {
+		updated = my_bot->UpdateBotSpellSetting(spell_id, t, &bs) && updated;
+	}
+
+	if (!updated) {
 		c->Message(
 			Chat::White,
 			fmt::format(
@@ -500,9 +572,10 @@ void bot_command_spell_settings_update(Client *c, const Seperator *sep)
 	c->Message(
 		Chat::White,
 		fmt::format(
-			"Spell Setting Updated | Spell: {} ({})",
+			"Spell Setting Updated | Spell: {} ({}) | Type: {}",
 			spells[spell_id].name,
-			spell_id
+			spell_id,
+			spell_setting_type_names(types)
 		).c_str()
 	);
 

@@ -53,6 +53,9 @@ struct BotCastingRoles {
 	//bool RaidDoter;
 };
 
+// the bot_spell_settings.spell_type of a row whose spell is in no type group of the bot's class list (it applies to nothing)
+constexpr uint16 BOT_SPELL_SETTING_NO_TYPE = UINT16_MAX;
+
 struct BotSpellSetting {
 	int16  priority;
 	uint8  min_level;

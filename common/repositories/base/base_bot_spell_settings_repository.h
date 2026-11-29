@@ -43,6 +43,7 @@ public:
 		int16_t  min_hp;
 		int16_t  max_hp;
 		uint8_t  is_enabled;
+		uint32_t spell_type;
 	};
 
 	static std::string PrimaryKey()
@@ -60,6 +61,7 @@ public:
 			"min_hp",
 			"max_hp",
 			"is_enabled",
+			"spell_type",
 		};
 	}
 
@@ -73,6 +75,7 @@ public:
 			"min_hp",
 			"max_hp",
 			"is_enabled",
+			"spell_type",
 		};
 	}
 
@@ -120,6 +123,7 @@ public:
 		e.min_hp     = 0;
 		e.max_hp     = 0;
 		e.is_enabled = 1;
+		e.spell_type = 0;
 
 		return e;
 	}
@@ -163,6 +167,7 @@ public:
 			e.min_hp     = row[4] ? static_cast<int16_t>(atoi(row[4])) : 0;
 			e.max_hp     = row[5] ? static_cast<int16_t>(atoi(row[5])) : 0;
 			e.is_enabled = row[6] ? static_cast<uint8_t>(strtoul(row[6], nullptr, 10)) : 1;
+			e.spell_type = row[7] ? static_cast<uint32_t>(strtoul(row[7], nullptr, 10)) : 0;
 
 			return e;
 		}
@@ -202,6 +207,7 @@ public:
 		v.push_back(columns[4] + " = " + std::to_string(e.min_hp));
 		v.push_back(columns[5] + " = " + std::to_string(e.max_hp));
 		v.push_back(columns[6] + " = " + std::to_string(e.is_enabled));
+		v.push_back(columns[7] + " = " + std::to_string(e.spell_type));
 
 		auto results = db.QueryDatabase(
 			fmt::format(
@@ -230,6 +236,7 @@ public:
 		v.push_back(std::to_string(e.min_hp));
 		v.push_back(std::to_string(e.max_hp));
 		v.push_back(std::to_string(e.is_enabled));
+		v.push_back(std::to_string(e.spell_type));
 
 		auto results = db.QueryDatabase(
 			fmt::format(
@@ -266,6 +273,7 @@ public:
 			v.push_back(std::to_string(e.min_hp));
 			v.push_back(std::to_string(e.max_hp));
 			v.push_back(std::to_string(e.is_enabled));
+			v.push_back(std::to_string(e.spell_type));
 
 			insert_chunks.push_back("(" + Strings::Implode(",", v) + ")");
 		}
@@ -306,6 +314,7 @@ public:
 			e.min_hp     = row[4] ? static_cast<int16_t>(atoi(row[4])) : 0;
 			e.max_hp     = row[5] ? static_cast<int16_t>(atoi(row[5])) : 0;
 			e.is_enabled = row[6] ? static_cast<uint8_t>(strtoul(row[6], nullptr, 10)) : 1;
+			e.spell_type = row[7] ? static_cast<uint32_t>(strtoul(row[7], nullptr, 10)) : 0;
 
 			all_entries.push_back(e);
 		}
@@ -337,6 +346,7 @@ public:
 			e.min_hp     = row[4] ? static_cast<int16_t>(atoi(row[4])) : 0;
 			e.max_hp     = row[5] ? static_cast<int16_t>(atoi(row[5])) : 0;
 			e.is_enabled = row[6] ? static_cast<uint8_t>(strtoul(row[6], nullptr, 10)) : 1;
+			e.spell_type = row[7] ? static_cast<uint32_t>(strtoul(row[7], nullptr, 10)) : 0;
 
 			all_entries.push_back(e);
 		}
@@ -418,6 +428,7 @@ public:
 		v.push_back(std::to_string(e.min_hp));
 		v.push_back(std::to_string(e.max_hp));
 		v.push_back(std::to_string(e.is_enabled));
+		v.push_back(std::to_string(e.spell_type));
 
 		auto results = db.QueryDatabase(
 			fmt::format(
@@ -447,6 +458,7 @@ public:
 			v.push_back(std::to_string(e.min_hp));
 			v.push_back(std::to_string(e.max_hp));
 			v.push_back(std::to_string(e.is_enabled));
+			v.push_back(std::to_string(e.spell_type));
 
 			insert_chunks.push_back("(" + Strings::Implode(",", v) + ")");
 		}

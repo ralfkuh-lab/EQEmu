@@ -1012,12 +1012,15 @@ public:
 
 	std::string GetHPString(int8 min_hp, int8 max_hp);
 
-	bool AddBotSpellSetting(uint16 spell_id, BotSpellSetting* bs);
-	bool DeleteBotSpellSetting(uint16 spell_id);
-	BotSpellSetting* GetBotSpellSetting(uint16 spell_id);
+	// op-spelltype (owner 2026-11-29): a per-bot spell setting belongs to one spell in ONE type group of the class list
+	bool AddBotSpellSetting(uint16 spell_id, uint16 spell_type, BotSpellSetting* bs);
+	bool DeleteBotSpellSetting(uint16 spell_id, uint16 spell_type);
+	BotSpellSetting* GetBotSpellSetting(uint16 spell_id, uint16 spell_type);
+	std::vector<uint16> GetBotSpellListTypes(uint16 spell_id);     // the types the spell has in the class list (+ parent)
+	std::vector<uint16> GetBotSpellSettingTypes(uint16 spell_id);  // the types this bot has a setting row for
 	void ListBotSpellSettings();
 	void LoadBotSpellSettings();
-	bool UpdateBotSpellSetting(uint16 spell_id, BotSpellSetting* bs);
+	bool UpdateBotSpellSetting(uint16 spell_id, uint16 spell_type, BotSpellSetting* bs);
 	void SetBotEnforceSpellSetting(bool enforceSpellSettings);
 	bool GetBotEnforceSpellSetting() { return _enforceSpellSettings; }
 
@@ -1320,7 +1323,7 @@ private:
 
 	BotCastingRoles m_CastingRoles;
 
-	std::map<uint16, BotSpellSetting> bot_spell_settings;
+	std::map<std::pair<uint16, uint16>, BotSpellSetting> bot_spell_settings;   // (spell_id, spell_type)
 
 	std::shared_ptr<HealRotation> m_member_of_heal_rotation;
 

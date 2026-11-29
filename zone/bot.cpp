@@ -9311,13 +9311,13 @@ void Bot::SetBotEnforceSpellSetting(bool enforceSpellSettings)
 	AI_AddBotSpells(GetBotSpellID());
 }
 
-bool Bot::AddBotSpellSetting(uint16 spell_id, BotSpellSetting* bs)
+bool Bot::AddBotSpellSetting(uint16 spell_id, uint16 spell_type, BotSpellSetting* bs)
 {
 	if (!IsValidSpell(spell_id) || !bs) {
 		return false;
 	}
 
-	auto obs = GetBotSpellSetting(spell_id);
+	auto obs = GetBotSpellSetting(spell_id, spell_type);
 	if (obs) {
 		return false;
 	}
@@ -9325,6 +9325,7 @@ bool Bot::AddBotSpellSetting(uint16 spell_id, BotSpellSetting* bs)
 	auto s = BotSpellSettingsRepository::NewEntity();
 
 	s.spell_id = spell_id;
+	s.spell_type = spell_type;
 	s.bot_id = GetBotID();
 
 	s.priority = bs->priority;
@@ -9341,13 +9342,13 @@ bool Bot::AddBotSpellSetting(uint16 spell_id, BotSpellSetting* bs)
 	return true;
 }
 
-bool Bot::DeleteBotSpellSetting(uint16 spell_id)
+bool Bot::DeleteBotSpellSetting(uint16 spell_id, uint16 spell_type)
 {
 	if (!IsValidSpell(spell_id)) {
 		return false;
 	}
 
-	auto bs = GetBotSpellSetting(spell_id);
+	auto bs = GetBotSpellSetting(spell_id, spell_type);
 	if (!bs) {
 		return false;
 	}
@@ -9355,27 +9356,65 @@ bool Bot::DeleteBotSpellSetting(uint16 spell_id)
 	BotSpellSettingsRepository::DeleteWhere(
 		content_db,
 		fmt::format(
-			"bot_id = {} AND spell_id = {}",
+			"bot_id = {} AND spell_id = {} AND spell_type = {}",
 			GetBotID(),
-			spell_id
+			spell_id,
+			spell_type
 		)
 	);
 	LoadBotSpellSettings();
 	return true;
 }
 
-BotSpellSetting* Bot::GetBotSpellSetting(uint16 spell_id)
+BotSpellSetting* Bot::GetBotSpellSetting(uint16 spell_id, uint16 spell_type)
 {
-	if (!IsValidSpell(spell_id) || !bot_spell_settings.count(spell_id)) {
+	if (!IsValidSpell(spell_id)) {
 		return nullptr;
 	}
 
-	auto b = bot_spell_settings.find(spell_id);
+	auto b = bot_spell_settings.find(std::make_pair(spell_id, spell_type));
 	if (b != bot_spell_settings.end()) {
 		return &b->second;
 	}
 
 	return nullptr;
+}
+
+std::vector<uint16> Bot::GetBotSpellListTypes(uint16 spell_id)
+{
+	std::vector<uint16> types;
+	const auto add = [&](const DBbotspells_Struct* list) {
+		if (!list) {
+			return;
+		}
+
+		for (const auto& e : list->entries) {
+			const auto t = static_cast<uint16>(e.type);
+			if (e.spellid == spell_id && std::find(types.begin(), types.end(), t) == types.end()) {
+				types.push_back(t);
+			}
+		}
+	};
+
+	auto* spell_list = content_db.GetBotSpells(GetBotSpellID());
+	add(spell_list);
+	if (spell_list && !IsSpellInBotList(spell_list, spell_id)) {   // a parent entry the child list overrides is not used (AI_AddBotSpells)
+		add(content_db.GetBotSpells(spell_list->parent_list));
+	}
+
+	return types;
+}
+
+std::vector<uint16> Bot::GetBotSpellSettingTypes(uint16 spell_id)
+{
+	std::vector<uint16> types;
+	for (const auto& b : bot_spell_settings) {
+		if (b.first.first == spell_id) {
+			types.push_back(b.first.second);
+		}
+	}
+
+	return types;
 }
 
 void Bot::ListBotSpells(uint8 min_level)
@@ -9400,20 +9439,21 @@ void Bot::ListBotSpells(uint8 min_level)
 	auto spell_number = 1;
 
 	for (const auto& s : (GetBotEnforceSpellSetting()) ? AIBot_spells_enforced : AIBot_spells) {
-		auto b = bot_spell_settings.find(s.spellid);
+		auto b = bot_spell_settings.find(std::make_pair(s.spellid, static_cast<uint16>(s.type)));
 		if (b == bot_spell_settings.end() && s.minlevel >= min_level) {
 			bot_owner->Message(
 				Chat::White,
 				fmt::format(
-					"Spell {} | Spell: {} (ID: {}) | Add Spell: {}",
+					"Spell {} | Spell: {} (ID: {}) | Type: {} | Add Spell: {}",
 					spell_number,
 					Saylink::Silent(
 						fmt::format("^spellinfo {}", s.spellid),
 						spells[s.spellid].name
 					),
 					s.spellid,
+					GetSpellTypeNameByID(s.type),
 					Saylink::Silent(
-						fmt::format("^spellsettingsadd {} {} {} {}", s.spellid, s.priority, s.min_hp, s.max_hp), "Add")
+						fmt::format("^spellsettingsadd {} {} {} {} {}", s.spellid, s.priority, s.min_hp, s.max_hp, s.type), "Add")
 				).c_str()
 			);
 
@@ -9458,15 +9498,16 @@ void Bot::ListBotSpellSettings()
 		bot_owner->Message(
 			Chat::White,
 			fmt::format(
-				"Setting {} | Spell: {} | State: {} | {}",
+				"Setting {} | Spell: {} | Type: {} | State: {} | {}",
 				setting_number,
-				Saylink::Silent(fmt::format("^spellinfo {}", bs.first), spells[bs.first].name),
+				Saylink::Silent(fmt::format("^spellinfo {}", bs.first.first), spells[bs.first.first].name),
+				bs.first.second == BOT_SPELL_SETTING_NO_TYPE ? std::string("none") : GetSpellTypeNameByID(bs.first.second),
 				Saylink::Silent(
-					fmt::format("^spellsettingstoggle {} {}",
-					bs.first, bs.second.is_enabled ? "False" : "True"),
+					fmt::format("^spellsettingstoggle {} {} {}",
+					bs.first.first, bs.second.is_enabled ? "False" : "True", bs.first.second),
 					bs.second.is_enabled ? "Enabled" : "Disabled"
 				),
-				Saylink::Silent(fmt::format("^spellsettingsdelete {}", bs.first), "Remove")
+				Saylink::Silent(fmt::format("^spellsettingsdelete {} {}", bs.first.first, bs.first.second), "Remove")
 			).c_str()
 		);
 
@@ -9501,11 +9542,11 @@ void Bot::LoadBotSpellSettings()
 		b.min_hp = e.min_hp;
 		b.max_hp = e.max_hp;
 		b.is_enabled = e.is_enabled;
-		bot_spell_settings[e.spell_id] = b;
+		bot_spell_settings[std::make_pair(e.spell_id, static_cast<uint16>(e.spell_type))] = b;
 	}
 }
 
-bool Bot::UpdateBotSpellSetting(uint16 spell_id, BotSpellSetting* bs)
+bool Bot::UpdateBotSpellSetting(uint16 spell_id, uint16 spell_type, BotSpellSetting* bs)
 {
 	if (!IsValidSpell(spell_id) || !bs) {
 		return false;
@@ -9514,13 +9555,14 @@ bool Bot::UpdateBotSpellSetting(uint16 spell_id, BotSpellSetting* bs)
 	auto s = BotSpellSettingsRepository::NewEntity();
 
 	s.spell_id = spell_id;
+	s.spell_type = spell_type;
 	s.bot_id = GetBotID();
 	s.priority = bs->priority;
 	s.min_hp = bs->min_hp;
 	s.max_hp = bs->max_hp;
 	s.is_enabled = bs->is_enabled;
 
-	auto obs = GetBotSpellSetting(spell_id);
+	auto obs = GetBotSpellSetting(spell_id, spell_type);
 	if (!obs) {
 		return false;
 	}
@@ -13616,9 +13658,9 @@ void Bot::CopyBotSpellSettings(Bot* to)
 
 		if (IsSpellInBotList(spell_list, e.spell_id)) {
 			for (auto& se : spell_list->entries) {
-				if (se.spellid == e.spell_id) {
+				if (se.spellid == e.spell_id && se.type == e.spell_type) {
 					if (EQ::ValueWithin(to->GetLevel(), se.minlevel, se.maxlevel) && se.spellid) {
-						to->AddBotSpellSetting(e.spell_id, &b);
+						to->AddBotSpellSetting(e.spell_id, static_cast<uint16>(e.spell_type), &b);
 					}
 				}
 			}
@@ -13638,7 +13680,7 @@ void Bot::ResetBotSpellSettings()
 	}
 
 	for (const auto& e : s) {
-		DeleteBotSpellSetting(e.spell_id);
+		DeleteBotSpellSetting(e.spell_id, static_cast<uint16>(e.spell_type));
 	}
 
 	LoadBotSpellSettings();
