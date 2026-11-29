@@ -17,24 +17,41 @@
 */
 #include "zone/bot_command.h"
 
+#include <cctype>
+#include <cstdlib>
+#include <optional>
+
 // op-spelltype (owner 2026-11-29): a spell setting belongs to one spell in one type group. The commands take the type as an optional
-// last argument; without it they act on every type the spell has in the class list (add) or every setting row of the spell (the rest).
-static std::vector<uint16> spell_setting_types(Bot* b, const Seperator* sep, int arg, uint16 spell_id, bool add)
+// last argument; only a MISSING one means every type the spell has in the class list (add) or every setting row of the spell (the rest).
+// A given type must be a whole number naming a bot spell type (or 65535, the neutral rows); add takes only a type of the spell's list
+// rows. nullopt = refused, the client was told why.
+static std::optional<std::vector<uint16>> spell_setting_types(Client* c, Bot* b, const Seperator* sep, int arg, uint16 spell_id, bool add)
 {
-	if (sep->IsNumber(arg)) {
-		return { static_cast<uint16>(Strings::ToUnsignedInt(sep->arg[arg])) };
+	auto list = b->GetBotSpellListTypes(spell_id);
+	if (list.empty()) {
+		list.push_back(BOT_SPELL_SETTING_NO_TYPE);
 	}
 
-	if (!add) {
-		return b->GetBotSpellSettingTypes(spell_id);
+	const std::string given = sep->arg[arg];
+	if (given.empty()) {
+		return add ? list : b->GetBotSpellSettingTypes(spell_id);
 	}
 
-	auto types = b->GetBotSpellListTypes(spell_id);
-	if (types.empty()) {
-		types.push_back(BOT_SPELL_SETTING_NO_TYPE);
+	char* end = nullptr;
+	const auto v = std::strtoul(given.c_str(), &end, 10);
+	const auto t = static_cast<uint16>(v);
+	const bool number = std::isdigit(static_cast<unsigned char>(given[0])) && *end == '\0' && v <= BOT_SPELL_SETTING_NO_TYPE;
+	if (!number || (t != BOT_SPELL_SETTING_NO_TYPE && !Bot::IsValidBotSpellType(t))) {
+		c->Message(Chat::White, fmt::format("Spell type '{}' is not a bot spell type (a number, or 65535 for a row of no group).", given).c_str());
+		return std::nullopt;
 	}
 
-	return types;
+	if (add && std::find(list.begin(), list.end(), t) == list.end()) {
+		c->Message(Chat::White, fmt::format("{} ({}) is not in the {} group of {}'s spell list.", spells[spell_id].name, spell_id, Bot::GetSpellTypeNameByID(t), b->GetCleanName()).c_str());
+		return std::nullopt;
+	}
+
+	return std::vector<uint16>{ t };
 }
 
 static std::string spell_setting_type_names(const std::vector<uint16>& types)
@@ -133,8 +150,13 @@ void bot_command_spell_settings_add(Client *c, const Seperator *sep)
 		return;
 	}
 
+	const auto given = spell_setting_types(c, my_bot, sep, 5, spell_id, true);
+	if (!given) {
+		return;
+	}
+
 	std::vector<uint16> types;
-	for (const auto t : spell_setting_types(my_bot, sep, 5, spell_id, true)) {
+	for (const auto t : *given) {
 		if (!my_bot->GetBotSpellSetting(spell_id, t)) {
 			types.push_back(t);
 		}
@@ -258,7 +280,12 @@ void bot_command_spell_settings_delete(Client *c, const Seperator *sep)
 		return;
 	}
 
-	const auto types = spell_setting_types(my_bot, sep, 2, spell_id, false);
+	const auto picked = spell_setting_types(c, my_bot, sep, 2, spell_id, false);
+	if (!picked) {
+		return;
+	}
+
+	const auto& types = *picked;
 	bool deleted = !types.empty();
 	for (const auto t : types) {
 		deleted = my_bot->DeleteBotSpellSetting(spell_id, t) && deleted;
@@ -378,7 +405,12 @@ void bot_command_spell_settings_toggle(Client *c, const Seperator *sep)
 			atobool(sep->arg[2])
 	);
 
-	const auto types = spell_setting_types(my_bot, sep, 3, spell_id, false);
+	const auto picked = spell_setting_types(c, my_bot, sep, 3, spell_id, false);
+	if (!picked) {
+		return;
+	}
+
+	const auto& types = *picked;
 	if (types.empty()) {
 		return;
 	}
@@ -469,8 +501,13 @@ void bot_command_spell_settings_update(Client *c, const Seperator *sep)
 		for (auto my_bot : sbl) {
 			my_bot->LoadBotSpellSettings();
 			my_bot->AI_AddBotSpells(my_bot->GetBotSpellID());
+			const auto picked = spell_setting_types(c, my_bot, sep, 4, spell_id, false);
+			if (!picked) {
+				return;
+			}
+
 			std::vector<std::string> rows;
-			for (const auto t : spell_setting_types(my_bot, sep, 4, spell_id, false)) {
+			for (const auto t : *picked) {
 				const auto* bs = my_bot->GetBotSpellSetting(spell_id, t);
 				rows.push_back(
 					fmt::format(
@@ -542,7 +579,12 @@ void bot_command_spell_settings_update(Client *c, const Seperator *sep)
 	bs.min_hp = min_hp;
 	bs.max_hp = max_hp;
 
-	const auto types = spell_setting_types(my_bot, sep, 5, spell_id, false);
+	const auto picked = spell_setting_types(c, my_bot, sep, 5, spell_id, false);
+	if (!picked) {
+		return;
+	}
+
+	const auto& types = *picked;
 	bool updated = !types.empty();
 	for (const auto t : types) {
 		updated = my_bot->UpdateBotSpellSetting(spell_id, t, &bs) && updated;
