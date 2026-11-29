@@ -498,6 +498,11 @@ void bot_command_spell_settings_update(Client *c, const Seperator *sep)
 		}
 
 		sbl.erase(std::remove(sbl.begin(), sbl.end(), nullptr), sbl.end());
+		// a GIVEN type is checked before anything is reloaded (it does not depend on the bot); a missing one reads the rows after the reload
+		if (sep->arg[4][0] && !sbl.empty() && !spell_setting_types(c, sbl.front(), sep, 4, spell_id, false)) {
+			return;
+		}
+
 		for (auto my_bot : sbl) {
 			my_bot->LoadBotSpellSettings();
 			my_bot->AI_AddBotSpells(my_bot->GetBotSpellID());
