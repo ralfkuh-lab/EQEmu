@@ -171,7 +171,7 @@ bool HealRotation::ClearMemberPool()
 	if (!ClearTargetPool())
 		LogError("failed to clear m_target_pool (size: [{}])", m_target_pool.size());
 
-	auto& clear_list = const_cast<const std::list<Bot*>&>(m_member_pool);
+	const auto clear_list = m_member_pool; // a copy: each one takes itself out of the pool
 	for (auto member_iter : clear_list)
 		member_iter->LeaveHealRotationMemberPool();
 
@@ -184,7 +184,7 @@ bool HealRotation::ClearTargetPool()
 	m_hot_active = false;
 	m_is_active = false;
 
-	auto& clear_list = const_cast<const std::list<Mob*>&>(m_target_pool);
+	const auto clear_list = m_target_pool; // a copy: each one takes itself out of the pool
 	for (auto target_iter : clear_list)
 		target_iter->LeaveHealRotationTargetPool();
 
@@ -259,6 +259,22 @@ Bot* HealRotation::CastingMember()
 	}
 
 	return m_cycle_pool.front();
+}
+
+// op-healrot: the rotation runs and one of its targets stands in a fight (a client has no hate list of his own)
+bool HealRotation::InFight()
+{
+	if (!m_is_active)
+		return false;
+
+	for (auto target_iter : m_target_pool) {
+		if (!target_iter || target_iter->GetAppearance() == eaDead)
+			continue;
+		if (target_iter->IsClient() ? target_iter->CastToClient()->GetAggroCount() > 0 : target_iter->IsEngaged())
+			return true;
+	}
+
+	return false;
 }
 
 bool HealRotation::PokeCastingTarget()
@@ -573,14 +589,11 @@ bool HealRotation::valid_state()
 
 void HealRotation::cycle_refresh()
 {
-	m_is_active = false;
-	m_cycle_pool.clear();
-	if (m_member_pool.empty())
-		return;
-
+	// op-healrot: only Start() makes a rotation active - every added member or target and every Remove came through here
 	m_cycle_pool = m_member_pool;
 
-	m_is_active = true;
+	if (m_member_pool.empty())
+		m_is_active = false;
 }
 
 bool HealRotation::healable_target(bool use_class_at, bool critical_only)
@@ -601,20 +614,12 @@ bool HealRotation::healable_target(bool use_class_at, bool critical_only)
 			return false;
 		if (healable_target->GetHPRatio() > m_safe_hp_ratio[ClassArmorType(healable_target->GetClass())])
 			return false;
-		if (healable_target->IsBerserk() && (healable_target->GetClass() == Class::Warrior || healable_target->GetClass() == Class::Berserker)) {
-			if (healable_target->GetHPRatio() <= RuleI(Combat, BerserkerFrenzyEnd) && healable_target->GetHPRatio() > m_critical_hp_ratio[ClassArmorType(healable_target->GetClass())])
-				return false;
-		}
 	}
 	else {
 		if (critical_only && healable_target->GetHPRatio() > CRITICAL_HP_RATIO_BASE)
 			return false;
 		if (healable_target->GetHPRatio() > SAFE_HP_RATIO_BASE)
 			return false;
-		if (healable_target->IsBerserk() && (healable_target->GetClass() == Class::Warrior || healable_target->GetClass() == Class::Berserker)) {
-			if (healable_target->GetHPRatio() <= RuleI(Combat, BerserkerFrenzyEnd) && healable_target->GetHPRatio() > CRITICAL_HP_RATIO_BASE)
-				return false;
-		}
 	}
 
 	return true;

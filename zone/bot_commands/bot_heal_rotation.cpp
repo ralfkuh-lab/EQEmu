@@ -16,6 +16,136 @@
 	along with this program. If not, see <http://www.gnu.org/licenses/>.
 */
 #include "zone/bot_command.h"
+#include "zone/client.h"
+#include "zone/entity.h"
+
+#include <algorithm>
+
+// op-healrot: the rotation of the caller's raid (or group) in one line, by names. The members may be controlled by other members of the
+// raid (each AI leader controls his own bots); the healrotation... commands take the caller's own bots only.
+void bot_command_heal_chain(Client* c, const Seperator* sep)
+{
+	if (helper_command_alias_fail(c, "bot_command_heal_chain", sep->arg[0], "healchain")) {
+		return;
+	}
+
+	const std::string verb = sep->arg[1];
+	const bool        list = verb == "list";
+
+	if (!list && verb != "stop" && (!sep->IsNumber(1) || sep->argnum < 3)) {
+		c->Message(
+			Chat::White,
+			"usage: %s <interval: %u-%u seconds> <target> <member> ([member] ...) | stop | list",
+			sep->arg[0],
+			CASTING_CYCLE_MINIMUM_INTERVAL_S,
+			CASTING_CYCLE_MAXIMUM_INTERVAL_S
+		);
+		return;
+	}
+
+	auto refuse = [&](const std::string& why) {
+		c->Message(Chat::White, "HEALCHAIN refused: %s", why.c_str());
+	};
+
+	std::vector<Bot*> members;
+	Mob*              target = nullptr;
+
+	if (!list && verb != "stop") {
+		target = entity_list.GetMob(sep->arg[2]);
+		if (!target || !(target == c || c->IsInGroupOrRaid(target)) || !IsHealRotationTargetMobType(target)) {
+			refuse(fmt::format("{} is not here in your raid or group", sep->arg[2]));
+			return;
+		}
+
+		if (sep->argnum > sep->GetMaxArgNum()) {
+			refuse("at most 8 members");
+			return;
+		}
+
+		for (int i = 3; i <= sep->argnum; ++i) {
+			if (!sep->arg[i][0]) {
+				continue;
+			}
+
+			Bot* b = entity_list.GetBotByBotName(sep->arg[i]);
+			if (!b || !c->IsInGroupOrRaid(b)) {
+				refuse(fmt::format("{} is no bot here in your raid or group", sep->arg[i]));
+				return;
+			}
+			if (!IsHealRotationMemberClass(b->GetClass())) {
+				refuse(fmt::format("{} is no cleric, druid or shaman", b->GetCleanName()));
+				return;
+			}
+			if (std::find(members.begin(), members.end(), b) == members.end()) {
+				members.push_back(b);
+			}
+		}
+
+		if (members.empty()) {
+			refuse("no member");
+			return;
+		}
+	}
+
+	// one chain per raid: a start replaces the one that runs, also a target's or a member's other rotation
+	if (!list) {
+		for (const auto& e : entity_list.GetBotList()) {
+			if (e.second && c->IsInGroupOrRaid(e.second)) {
+				e.second->LeaveHealRotationMemberPool();
+			}
+		}
+	}
+
+	if (target) {
+		const uint32 interval_ms = EQ::Clamp(
+			Strings::ToInt(sep->arg[1]),
+			CASTING_CYCLE_MINIMUM_INTERVAL_S,
+			CASTING_CYCLE_MAXIMUM_INTERVAL_S
+		) * 1000;
+
+		target->LeaveHealRotationTargetPool();
+		members.front()->CreateHealRotation(interval_ms, false, false, true);
+
+		auto rotation = members.front()->MemberOfHealRotation();
+		for (auto b : members) {
+			if (b != members.front()) {
+				b->JoinHealRotationMemberPool(rotation);
+			}
+		}
+
+		target->JoinHealRotationTargetPool(rotation);
+		(*rotation)->Start();
+	}
+
+	// what stands now, read back from the rotation itself; one line for the panel (eqagent/healchain.py)
+	for (const auto& e : entity_list.GetBotList()) {
+		if (!e.second || !c->IsInGroupOrRaid(e.second) || !e.second->IsHealRotationMember()) {
+			continue;
+		}
+
+		auto&       rotation = *e.second->MemberOfHealRotation();
+		std::string names, targets;
+
+		for (auto b : *rotation->MemberList()) {
+			names += (names.empty() ? "" : ",") + std::string(b->GetCleanName());
+		}
+		for (auto m : *rotation->TargetList()) {
+			targets += (targets.empty() ? "" : ",") + std::string(m->GetCleanName());
+		}
+
+		c->Message(
+			Chat::White,
+			"HEALCHAIN %s interval=%u target=%s members=%s",
+			rotation->IsActive() ? "active" : "inactive",
+			rotation->IntervalS(),
+			targets.empty() ? "-" : targets.c_str(),
+			names.c_str()
+		);
+		return;
+	}
+
+	c->Message(Chat::White, "HEALCHAIN none");
+}
 
 void bot_command_heal_rotation(Client *c, const Seperator *sep)
 {
