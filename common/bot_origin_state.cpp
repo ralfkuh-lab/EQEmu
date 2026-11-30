@@ -379,7 +379,7 @@ BotOriginState::Status BotOriginState::AcquireBot(Database& db, uint32_t origin_
 		}
 
 		const bool waiting = dead.until > static_cast<uint32_t>(std::time(nullptr));
-		if (dead.corpse_id || waiting) {
+		if (dead.corpse_id || dead.until) {
 			const bool passes = (allow == DeathAllow::Delay && !waiting) ||
 				(allow == DeathAllow::Corpse && dead.corpse_id == corpse_id && dead.controller_id == controller_id);
 			if (!passes) {
@@ -388,7 +388,7 @@ BotOriginState::Status BotOriginState::AcquireBot(Database& db, uint32_t origin_
 		}
 
 		marker = dead.corpse_id;
-		death_cond = fmt::format(" AND `death_corpse_id` = {}", dead.corpse_id);
+		death_cond = fmt::format(" AND `death_corpse_id` = {} AND `dead_until` = {}", dead.corpse_id, dead.until);
 	}
 
 	const uint64_t fresh = NewSession();
@@ -514,7 +514,7 @@ bool BotOriginState::ReleaseOrphan(Database& db, const Orphan& orphan)
 
 bool BotOriginState::ConsumeDeath(Database& db, uint32_t origin_id, uint64_t session, uint32_t corpse_id)
 {
-	if (!session || !corpse_id) {
+	if (!session) {
 		return false;
 	}
 
@@ -525,6 +525,29 @@ bool BotOriginState::ConsumeDeath(Database& db, uint32_t origin_id, uint64_t ses
 		"WHERE `character_id` = {} AND `mode` = 'bot' AND `session_id` = {} AND `holder_id` = {} AND `death_corpse_id` = {}",
 		origin_id, session, HolderId(), corpse_id
 	), &affected) && affected == 1;
+}
+
+bool BotOriginState::RecordClientDeath(Database& db, uint32_t character_id, uint64_t session, uint32_t corpse_id, uint32_t delay)
+{
+	uint32_t affected = 0;
+
+	// the corpse's own time, so that LiftClientDeath can tell this death from an older one; never later than now + delay
+	return Run(db, fmt::format(
+		"UPDATE `bot_origin_state` SET `dead_until` = {} + LEAST(UNIX_TIMESTAMP(), "
+		"COALESCE((SELECT UNIX_TIMESTAMP(`time_of_death`) FROM `character_corpses` WHERE `id` = {}), UNIX_TIMESTAMP())) "
+		"WHERE `character_id` = {} AND `mode` = 'client' AND `session_id` = {} AND `holder_id` = {}",
+		delay, corpse_id, character_id, session, HolderId()
+	), &affected) && affected == 1;
+}
+
+bool BotOriginState::LiftClientDeath(Database& db, uint32_t character_id, uint64_t session, uint32_t corpse_id, uint32_t delay)
+{
+	return Run(db, fmt::format(
+		"UPDATE `bot_origin_state` s JOIN `character_corpses` k ON k.`id` = {} AND k.`charid` = s.`character_id` SET s.`dead_until` = 0 "
+		"WHERE s.`character_id` = {} AND s.`mode` = 'client' AND s.`session_id` = {} AND s.`holder_id` = {} "
+		"AND s.`dead_until` <= UNIX_TIMESTAMP(k.`time_of_death`) + {}",
+		corpse_id, character_id, session, HolderId(), delay
+	));
 }
 
 BotOriginState::Status BotOriginState::ReadDeath(Database& db, uint32_t origin_id, Death& dead)

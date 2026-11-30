@@ -1501,7 +1501,7 @@ bool Bot::AcquireLinkedBot(Client* controller, uint32 origin_character_id, const
 		return false;
 	}
 
-	// nS-botorigin3b: a dead bot (bot_origin_state.death_corpse_id) passes only a normal rez of its corpse (rez_corpse_id), or, out of
+	// nS-botorigin3b: a dead bot (bot_origin_state.death_corpse_id, or dead_until alone: dead as a player) passes only a normal rez of its corpse (rez_corpse_id), or, out of
 	// combat, a spawn anywhere once Bots:LinkedDeathCallDelaySeconds have passed since its death (dead_until; AcquireBot judges it)
 	const bool death_rule = RuleB(Bots, LinkedDeathRecovery);
 	auto allow = BotOriginState::DeathAllow::None;
@@ -1513,7 +1513,12 @@ bool Bot::AcquireLinkedBot(Client* controller, uint32 origin_character_id, const
 		}
 	}
 
-	switch (BotOriginState::AcquireBot(database, origin_character_id, controller->CharacterID(), session, death_rule, allow, rez_corpse_id, marker)) {
+	auto status = BotOriginState::AcquireBot(database, origin_character_id, controller->CharacterID(), session, death_rule, allow, rez_corpse_id, marker);
+	if (status == BotOriginState::Status::Dead && BotOriginState::Mode(database, origin_character_id) == "client") {
+		status = BotOriginState::Status::Refused;   // died as a player and is in the world: "online" is the answer, its time runs on
+	}
+
+	switch (status) {
 		case BotOriginState::Status::Ok:
 			return true;
 		case BotOriginState::Status::Refused: {
@@ -1538,7 +1543,10 @@ bool Bot::AcquireLinkedBot(Client* controller, uint32 origin_character_id, const
 					fmt::format(
 						"{} is dead: it can be called again in {}:{:02} (anywhere, out of combat){}.",
 						bot_name, left / 60, left % 60,
-						dead.corpse_id ? ", a resurrection spell cast on its corpse works now (you must be in that zone)" : ""
+						dead.corpse_id ?
+							", a resurrection spell cast on its corpse works now (you must be in that zone)" :
+							// (no "online" in this line: the operator reads that word as "played as a client", botrecall.py)
+							", a resurrection of its player corpse works now (log its character in to accept it)"
 					).c_str()
 				);
 				return false;
@@ -4408,6 +4416,14 @@ bool Bot::Spawn(Client* botCharacterOwner) {
 			Bot::RemoveDeathCorpse(m_origin_marker);   // the row is gone; depop the loaded copies (XP loss is off here, a later rez has no value)
 			m_origin_marker = 0;
 			m_origin_rez_spell = 0;
+		} else if (
+			saved && IsLinkedBot() && BotOriginState::Enabled() && RuleB(Bots, LinkedDeathRecovery) &&
+			!BotOriginState::ConsumeDeath(database, m_origin_character_id, m_origin_session, 0)
+		) {
+			// op-playerdeath: a dead_until without a marker (the origin died as a player, or logged in since) ends with this spawn
+			LogError("Linked bot [{}]: the dead_until of origin [{}] could not be cleared, not spawned", GetCleanName(), m_origin_character_id);
+			GetBotOwner()->CastToClient()->Message(Chat::Red, fmt::format("{} cannot be spawned: its return from death could not be completed.", GetCleanName()).c_str());
+			return false;
 		}
 
 		if (saved) {

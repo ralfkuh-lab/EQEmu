@@ -44,6 +44,9 @@ uint32_t Controller(Database& db, uint32_t character_id);
 //   - spawning, anywhere, once dead_until has passed (DeathAllow::Delay; Bots:LinkedDeathCallDelaySeconds after the death);
 //   - the origin logs in himself (AcquireClient clears the marker; he stands at his bind point, see ReleaseBot). dead_until
 //     stays: a login and logout does not make his bot callable earlier.
+// op-playerdeath: a death of the origin as a PLAYER sets dead_until alone (RecordClientDeath; never death_corpse_id, whose corpse
+// the login removes), an accepted rez of that corpse takes it back (LiftClientDeath). A dead_until without a marker blocks the
+// acquire like one with a marker; it goes with the first spawn after it (ConsumeDeath with corpse 0).
 // Whoever clears the marker also removes the corpse (DeleteDeathCorpse + the caller's depop broadcast).
 struct Death {
 	uint32_t corpse_id = 0;       // 0 = the bot is not dead
@@ -91,7 +94,7 @@ bool ReleaseClient(Database& db, uint32_t character_id, uint64_t session, bool z
 // Linked bot out for `controller_id`: idle -> bot atomically, or take over a zoning handoff of the SAME controller
 // (the takeover rotates the session, so the previous holder can never release it).
 // death_rule: a dead marker blocks the acquire (Status::Dead) unless `allow` says this spawn is a way back (Corpse: the marker
-// must be exactly `corpse_id` and belong to this controller; Delay: any marker whose dead_until has passed). The marker is NOT
+// must be exactly `corpse_id` and belong to this controller; Delay: any marker, or none, whose dead_until has passed). The marker is NOT
 // cleared here, see ConsumeDeath. `marker` returns the marker the row had.
 Status AcquireBot(Database& db, uint32_t origin_id, uint32_t controller_id, uint64_t& session, bool death_rule,
 	DeathAllow allow, uint32_t corpse_id, uint32_t& marker);
@@ -136,8 +139,8 @@ struct Orphan {
 std::vector<Orphan> FindOrphans(Database& db, const std::set<uint64_t>& dead_holders, const std::function<bool(uint32_t)>& controller_online);
 bool ReleaseOrphan(Database& db, const Orphan& orphan);
 
-// The bot that holds the row has spawned after one of the ways back: the marker goes (only this session/holder, only exactly
-// this corpse). false = not confirmed, the bot must not go out.
+// The bot that holds the row has spawned after one of the ways back: the marker (corpse 0: none) and dead_until go (only this
+// session/holder, only exactly this corpse). false = not confirmed, the bot must not go out.
 bool ConsumeDeath(Database& db, uint32_t origin_id, uint64_t session, uint32_t corpse_id);
 // The bot returns: ONE transaction (state row first) consumes the marker AND deletes the corpse row. Done = committed and
 // acknowledged. RolledBack = nothing changed (a failure before COMMIT, or a lost connection before COMMIT). Unknown = the COMMIT
@@ -149,6 +152,10 @@ TxResult ConsumeDeathWithCorpse(Database& tx, uint32_t origin_id, uint64_t sessi
 Outcome ResolveConsume(Database& db, uint32_t origin_id, uint64_t session, uint32_t corpse_id);
 // the same for the death variant of AcquireClient (internal; exposed for the tests)
 Outcome ResolveClientAcquire(Database& db, uint32_t origin_id, uint64_t session, uint32_t corpse_id);
+// The client that holds the row died as a player (corpse_id: its new corpse, 0 = it left none): dead_until = that death + delay.
+bool RecordClientDeath(Database& db, uint32_t character_id, uint64_t session, uint32_t corpse_id, uint32_t delay);
+// It accepted the resurrection of corpse_id: dead_until goes, unless a later death than that corpse's set it. false = database error.
+bool LiftClientDeath(Database& db, uint32_t character_id, uint64_t session, uint32_t corpse_id, uint32_t delay);
 // The marker of a character (Unavailable on a database error: never "not dead").
 Status ReadDeath(Database& db, uint32_t origin_id, Death& dead);
 
