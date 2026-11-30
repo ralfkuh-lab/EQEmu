@@ -8345,11 +8345,13 @@ bool Bot::AttemptCloseBeneficialSpells(uint16 spell_type) {
 			continue;
 		}
 
+		// op-groupheal: these types are no target group spells (IsTGBCompatibleSpell needs a duration), they always land on the
+		// caster's own group (DetermineSpellTargets) - a target of another raid group is skipped, not one of the own (was ==, #4580).
 		if (RuleB(Bots, CrossRaidBuffingAndHealing) && IsGroupTargetOnlyBotSpellType(spell_type)) {
 			Raid* raid = GetStoredRaid();
 
 			if (raid &&
-				(raid->GetGroup(GetName()) == raid->GetGroup(tar->GetName()))
+				(raid->GetGroup(GetName()) != raid->GetGroup(tar->GetName()))
 			) {
 				continue;
 			}
