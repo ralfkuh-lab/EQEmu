@@ -41,15 +41,17 @@ uint32_t Controller(Database& db, uint32_t character_id);
 // death_controller_id = the controller that lost it ("bot dead"). Ways back, each decided inside the conditional UPDATE of the
 // acquire (a marker that changed in between can never be overtaken):
 //   - a normal resurrection of that corpse (DeathAllow::Corpse), only for the controller it was lent to;
-//   - spawning in the origin's bind zone or in a zone with a Soulbinder (DeathAllow::Spot);
-//   - the origin logs in himself (AcquireClient clears the marker; he stands at his bind point, see ReleaseBot).
+//   - spawning, anywhere, once dead_until has passed (DeathAllow::Delay; Bots:LinkedDeathCallDelaySeconds after the death);
+//   - the origin logs in himself (AcquireClient clears the marker; he stands at his bind point, see ReleaseBot). dead_until
+//     stays: a login and logout does not make his bot callable earlier.
 // Whoever clears the marker also removes the corpse (DeleteDeathCorpse + the caller's depop broadcast).
 struct Death {
 	uint32_t corpse_id = 0;       // 0 = the bot is not dead
 	uint32_t controller_id = 0;
+	uint32_t until = 0;           // unix time from which the character may be called without a resurrection (dead_until)
 };
 
-enum class DeathAllow { None, Corpse, Spot };
+enum class DeathAllow { None, Corpse, Delay };
 
 // nS-botorigin3b: a private connection for the few multi-statement transactions of this namespace (the shared main connection
 // could interleave other statements into a transaction). Replaced, never reopened in place. UseTxConnection: tests.
@@ -89,8 +91,8 @@ bool ReleaseClient(Database& db, uint32_t character_id, uint64_t session, bool z
 // Linked bot out for `controller_id`: idle -> bot atomically, or take over a zoning handoff of the SAME controller
 // (the takeover rotates the session, so the previous holder can never release it).
 // death_rule: a dead marker blocks the acquire (Status::Dead) unless `allow` says this spawn is a way back (Corpse: the marker
-// must be exactly `corpse_id` and belong to this controller; Spot: any marker). The marker is NOT cleared here, see
-// ConsumeDeath. `marker` returns the marker the row had.
+// must be exactly `corpse_id` and belong to this controller; Delay: any marker whose dead_until has passed). The marker is NOT
+// cleared here, see ConsumeDeath. `marker` returns the marker the row had.
 Status AcquireBot(Database& db, uint32_t origin_id, uint32_t controller_id, uint64_t& session, bool death_rule,
 	DeathAllow allow, uint32_t corpse_id, uint32_t& marker);
 // Bot removed (after its final save). handoff: the controller is zoning, keep the reservation and mark it claimable.
@@ -187,15 +189,5 @@ struct RezOutcome {
 	bool sickness = false;
 };
 RezOutcome DecideRezEffects(bool use_sickness_rule, int effect_description, bool divine_rez, bool had_sickness);
-// May a bot of this origin be spawned (again, without a rez) in this zone after its death? THE one decision for the allowed zones:
-// the origin's bind zone (character_bind slot 0, the zone id; the instance is not compared), a zone with a Soulbinder, or the
-// destination of a druid ring / wizard port (below). A failed read is false.
-bool SpawnSpotAllowed(Database& db, uint32_t origin_id, uint32_t zone_id, const std::string& zone_short_name);
-// Short names (lower case) of the zones that are the fixed destination of a Teleport (SE 83) / Translocate (SE 104) spell a Druid
-// or a Wizard can use (spells_new.teleport_zone is a real zone: Gate, Evacuate ('same'/'bind'/none) do not count; pet and swarm
-// rows that reuse the column are excluded by the effect and the zone join). Read once per process.
-const std::set<std::string>& TeleportZones(Database& db);
-// Short names (lower case) of the zones with an NPC named Soulbinder* in the spawn data, read once per process.
-const std::set<std::string>& SoulbinderZones(Database& db);
 
 }

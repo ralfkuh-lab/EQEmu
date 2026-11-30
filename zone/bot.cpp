@@ -1501,30 +1501,16 @@ bool Bot::AcquireLinkedBot(Client* controller, uint32 origin_character_id, const
 		return false;
 	}
 
-	// nS-botorigin3b: a dead bot (bot_origin_state.death_corpse_id) passes only a normal rez of its corpse (rez_corpse_id) or a
-	// spawn where a respawned player may stand: the origin's bind zone, or a zone with a Soulbinder
+	// nS-botorigin3b: a dead bot (bot_origin_state.death_corpse_id) passes only a normal rez of its corpse (rez_corpse_id), or, out of
+	// combat, a spawn anywhere once Bots:LinkedDeathCallDelaySeconds have passed since its death (dead_until; AcquireBot judges it)
 	const bool death_rule = RuleB(Bots, LinkedDeathRecovery);
 	auto allow = BotOriginState::DeathAllow::None;
-	std::string way_back_hint;
-	bool combat_block = false;
 	if (death_rule) {
-		BotOriginState::Spot bind;
-		const bool bind_known = BotOriginState::BindSpot(database, origin_character_id, bind) == BotOriginState::Status::Ok;
 		if (rez_corpse_id) {
 			allow = BotOriginState::DeathAllow::Corpse;   // a resurrection is allowed in combat
-		} else if (zone && BotOriginState::SpawnSpotAllowed(database, origin_character_id, zone->GetZoneID(), zone->GetShortName())) {
-			// a respawn without rez only out of combat
-			if (Bot::PartyInCombat(controller)) {
-				combat_block = true;
-			} else {
-				allow = BotOriginState::DeathAllow::Spot;
-			}
+		} else if (!Bot::PartyInCombat(controller)) {
+			allow = BotOriginState::DeathAllow::Delay;   // a respawn without rez only out of combat
 		}
-
-		way_back_hint = fmt::format(
-			"have a resurrection spell cast on its corpse (you must be in that zone){}",
-			bind_known && bind.valid ? fmt::format(", or spawn it out of combat in {}, in a zone with a Soulbinder or in a druid ring / wizard port destination", ZoneName(bind.zone_id, true)) : ", or spawn it out of combat in a zone with a Soulbinder or in a druid ring / wizard port destination"
-		);
 	}
 
 	switch (BotOriginState::AcquireBot(database, origin_character_id, controller->CharacterID(), session, death_rule, allow, rez_corpse_id, marker)) {
@@ -1542,13 +1528,24 @@ bool Bot::AcquireLinkedBot(Client* controller, uint32 origin_character_id, const
 			);
 			return false;
 		}
-		case BotOriginState::Status::Dead:
-			if (combat_block) {
-				controller->Message(Chat::Red, fmt::format("{} cannot be brought back while you or your group is in combat (a resurrection still works).", bot_name).c_str());
+		case BotOriginState::Status::Dead: {
+			BotOriginState::Death dead;
+			const auto now = static_cast<uint32>(std::time(nullptr));
+			if (BotOriginState::ReadDeath(database, origin_character_id, dead) == BotOriginState::Status::Ok && dead.until > now) {
+				const uint32 left = dead.until - now;
+				controller->Message(
+					Chat::Red,
+					fmt::format(
+						"{} is dead: it can be called again in {}:{:02} (anywhere, out of combat){}.",
+						bot_name, left / 60, left % 60,
+						dead.corpse_id ? ", a resurrection spell cast on its corpse works now (you must be in that zone)" : ""
+					).c_str()
+				);
 				return false;
 			}
-			controller->Message(Chat::Red, fmt::format("{} is dead: {}.", bot_name, way_back_hint).c_str());
+			controller->Message(Chat::Red, fmt::format("{} cannot be brought back while you or your group is in combat (a resurrection still works).", bot_name).c_str());
 			return false;
+		}
 		default:
 			LogError("Linked bot [{}]: bot_origin_state is not available, not spawned", bot_name);
 			controller->Message(Chat::Red, fmt::format("{} cannot be spawned: the exclusivity table is not available (migration missing?).", bot_name).c_str());
@@ -1719,8 +1716,8 @@ uint8 Bot::ResolveOriginLevel(const uint32 origin_character_id)
 
 // nU-botbind (owner 2026-11-04): Bind Affinity on a linked bot (<Name>X) binds its origin (the AI character) here: the same
 // rules as for a client (BotOriginState::BindAllowed: BindAnywhere, or the zone allows binding and it is a city / the caster is
-// the target / a special bind location), then character_bind slot `slot` of the origin is written - the place the bot spawn rules
-// (SpawnSpotAllowed, bind zone) and the origin's next login read. Never while the origin is online as a client (its own row would
+// the target / a special bind location), then character_bind slot `slot` of the origin is written - the place where
+// the dead bot's origin stands (ReleaseBot) and his next login read. Never while the origin is online as a client (its own row would
 // be overwritten at its next save). The caster (a client) or else the controller is told. True when the bind was written.
 bool Bot::BindOriginHere(Mob* caster, int slot)
 {
@@ -4253,6 +4250,7 @@ void Bot::ReleaseOriginReservation(bool final_save_ok)
 			spot = m_origin_bind;
 			death.corpse_id = m_origin_death_corpse;
 			death.controller_id = m_origin_death_controller;
+			death.until = static_cast<uint32>(std::time(nullptr)) + std::max(0, RuleI(Bots, LinkedDeathCallDelaySeconds));
 		} else {
 			spot = BotOriginState::Spot{true, zone->GetZoneID(), zone->GetInstanceID(), m_Position.x, m_Position.y, m_Position.z, m_Position.w};
 		}

@@ -10,7 +10,7 @@
 #include "common/rulesys.h"
 
 #include <fmt/format.h>
-#include <cctype>
+#include <ctime>
 #include <memory>
 #include <random>
 #include <vector>
@@ -369,7 +369,7 @@ BotOriginState::Status BotOriginState::AcquireBot(Database& db, uint32_t origin_
 	}
 
 	// which marker may this spawn pass? None: only a living bot. Corpse: exactly the corpse of the rez, lent to this controller.
-	// Spot: whatever marker the row has now (bind zone / Soulbinder zone). The UPDATE below is bound to that marker.
+	// Delay: whatever marker the row has now, once dead_until has passed. The UPDATE below is bound to that marker.
 	std::string death_cond;
 	if (death_rule) {
 		Death dead;
@@ -378,8 +378,9 @@ BotOriginState::Status BotOriginState::AcquireBot(Database& db, uint32_t origin_
 			return read;
 		}
 
-		if (dead.corpse_id) {
-			const bool passes = (allow == DeathAllow::Spot) ||
+		const bool waiting = dead.until > static_cast<uint32_t>(std::time(nullptr));
+		if (dead.corpse_id || waiting) {
+			const bool passes = (allow == DeathAllow::Delay && !waiting) ||
 				(allow == DeathAllow::Corpse && dead.corpse_id == corpse_id && dead.controller_id == controller_id);
 			if (!passes) {
 				return Status::Dead;
@@ -437,7 +438,7 @@ bool BotOriginState::ReleaseBot(Database& db, uint32_t origin_id, uint64_t sessi
 		"s.`mode` = 'idle', s.`controller_id` = 0, s.`session_id` = 0, s.`holder_id` = 0, s.`handoff_ready` = 0";
 
 	if (dead && dead->corpse_id) {
-		set += fmt::format(", s.`death_corpse_id` = {}, s.`death_controller_id` = {}", dead->corpse_id, dead->controller_id);
+		set += fmt::format(", s.`death_corpse_id` = {}, s.`death_controller_id` = {}, s.`dead_until` = {}", dead->corpse_id, dead->controller_id, dead->until);
 	}
 
 	std::string from = "`bot_origin_state` s";
@@ -520,7 +521,7 @@ bool BotOriginState::ConsumeDeath(Database& db, uint32_t origin_id, uint64_t ses
 	uint32_t affected = 0;
 
 	return Run(db, fmt::format(
-		"UPDATE `bot_origin_state` SET `death_corpse_id` = 0, `death_controller_id` = 0 "
+		"UPDATE `bot_origin_state` SET `death_corpse_id` = 0, `death_controller_id` = 0, `dead_until` = 0 "
 		"WHERE `character_id` = {} AND `mode` = 'bot' AND `session_id` = {} AND `holder_id` = {} AND `death_corpse_id` = {}",
 		origin_id, session, HolderId(), corpse_id
 	), &affected) && affected == 1;
@@ -530,7 +531,7 @@ BotOriginState::Status BotOriginState::ReadDeath(Database& db, uint32_t origin_i
 {
 	dead = Death{};
 	auto results = db.QueryDatabase(fmt::format(
-		"SELECT `death_corpse_id`, `death_controller_id` FROM `bot_origin_state` WHERE `character_id` = {}", origin_id
+		"SELECT `death_corpse_id`, `death_controller_id`, `dead_until` FROM `bot_origin_state` WHERE `character_id` = {}", origin_id
 	));
 	if (!results.Success()) {
 		return Status::Unavailable;
@@ -540,6 +541,7 @@ BotOriginState::Status BotOriginState::ReadDeath(Database& db, uint32_t origin_i
 		auto row = results.begin();
 		dead.corpse_id = std::stoul(row[0]);
 		dead.controller_id = std::stoul(row[1]);
+		dead.until = std::stoul(row[2]);
 	}
 
 	return Status::Ok;
@@ -648,44 +650,6 @@ bool BotOriginState::DeleteDeathCorpse(Database& db, uint32_t corpse_id)
 	return corpse_id && Run(db, fmt::format("DELETE FROM `character_corpses` WHERE `id` = {}", corpse_id));
 }
 
-const std::set<std::string>& BotOriginState::SoulbinderZones(Database& db)
-{
-	static std::set<std::string> zones;
-	static bool loaded = false;
-
-	if (!loaded) {
-		auto results = db.QueryDatabase(
-			"SELECT DISTINCT LOWER(s2.`zone`) FROM `spawn2` s2 "
-			"JOIN `spawnentry` se ON se.`spawngroupID` = s2.`spawngroupID` "
-			"JOIN `npc_types` n ON n.`id` = se.`npcID` WHERE n.`name` LIKE 'Soulbinder%'"
-		);
-		if (results.Success()) {
-			for (auto row : results) {
-				zones.insert(row[0]);
-			}
-
-			loaded = !zones.empty();   // an empty result is a failure too: retried at the next spawn, never cached as "no cities"
-		}
-	}
-
-	return zones;
-}
-
-bool BotOriginState::SpawnSpotAllowed(Database& db, uint32_t origin_id, uint32_t zone_id, const std::string& zone_short_name)
-{
-	Spot bind;
-	if (BindSpot(db, origin_id, bind) == Status::Ok && bind.valid && bind.zone_id == zone_id) {
-		return true;
-	}
-
-	std::string lower = zone_short_name;
-	for (auto& c : lower) {
-		c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-	}
-
-	return SoulbinderZones(db).count(lower) > 0 || TeleportZones(db).count(lower) > 0;
-}
-
 BotOriginState::RezOutcome BotOriginState::DecideRezEffects(bool use_sickness_rule, int effect_description, bool divine_rez, bool had_sickness)
 {
 	RezOutcome o;
@@ -709,35 +673,6 @@ BotOriginState::RezOutcome BotOriginState::DecideRezEffects(bool use_sickness_ru
 	}
 
 	return o;
-}
-
-const std::set<std::string>& BotOriginState::TeleportZones(Database& db)
-{
-	static std::set<std::string> zones;
-	static bool loaded = false;
-
-	if (!loaded) {
-		std::string effects;
-		for (int slot = 1; slot <= 12; slot++) {
-			effects += fmt::format("{}s.`effectid{}` IN (83, 104)", slot > 1 ? " OR " : "", slot);
-		}
-
-		// Druid = classes6, Wizard = classes13; 255 = cannot use it
-		auto results = db.QueryDatabase(fmt::format(
-			"SELECT DISTINCT LOWER(s.`teleport_zone`) FROM `spells_new` s JOIN `zone` z ON LOWER(z.`short_name`) = LOWER(s.`teleport_zone`) "
-			"WHERE s.`teleport_zone` NOT IN ('', 'same', 'bind') AND (s.`classes6` BETWEEN 1 AND 254 OR s.`classes13` BETWEEN 1 AND 254) AND ({})",
-			effects
-		));
-		if (results.Success()) {
-			for (auto row : results) {
-				zones.insert(row[0]);
-			}
-
-			loaded = !zones.empty();
-		}
-	}
-
-	return zones;
 }
 
 namespace {
@@ -802,7 +737,7 @@ BotOriginState::TxResult BotOriginState::ConsumeDeathWithCorpse(Database& tx, ui
 	if (t.Begin() &&
 		// state row first (the UPDATE takes its lock), then the corpse
 		t.Exec(fmt::format(
-			"UPDATE `bot_origin_state` SET `death_corpse_id` = 0, `death_controller_id` = 0 "
+			"UPDATE `bot_origin_state` SET `death_corpse_id` = 0, `death_controller_id` = 0, `dead_until` = 0 "
 			"WHERE `character_id` = {} AND `mode` = 'bot' AND `session_id` = {} AND `holder_id` = {} AND `death_corpse_id` = {}",
 			origin_id, session, HolderId(), corpse_id), &affected) && affected == 1 &&
 		t.Exec(fmt::format("DELETE FROM `character_corpses` WHERE `id` = {}", corpse_id)) &&
