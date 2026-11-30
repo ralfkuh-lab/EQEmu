@@ -4511,6 +4511,10 @@ bool Bot::Spawn(Client* botCharacterOwner) {
 			}
 		}
 
+		if (IsLinkedBot() && BotOriginState::Enabled()) {
+			Raid::TakeOutOtherBody(GetOriginCharacterID(), true);
+		}
+
 		if (auto raid = entity_list.GetRaidByBotName(GetName())) {
 			// Safety Check to confirm we have a valid raid
 			auto owner = GetBotOwner();
@@ -8111,7 +8115,8 @@ void Bot::ProcessBotGroupDisband(Client* c, const std::string& botName) {
 // Processes a raid disband request from a Client for a Bot.
 void Bot::RemoveBotFromRaid(Bot* bot) {
 
-	Raid* bot_raid = entity_list.GetRaidByBot(bot);
+	// op-raiddup: by name, a bot that is just spawning is not bound to its raid row yet (Bot::Spawn's check removed nothing)
+	Raid* bot_raid = entity_list.GetRaidByBotName(bot->GetName());
 	if (bot_raid) {
 		uint32 gid = bot_raid->GetGroup(bot->GetName());
 		bot_raid->SendRaidGroupRemove(bot->GetName(), gid);

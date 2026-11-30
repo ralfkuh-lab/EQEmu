@@ -590,6 +590,10 @@ void Client::CompleteConnect()
 		}
 	}
 
+	if (RuleB(Bots, Enabled) && BotOriginState::Enabled()) {
+		Raid::TakeOutOtherBody(CharacterID(), false);
+	}
+
 	uint32 raidid = database.GetRaidID(GetName());
 	Raid *raid = nullptr;
 	if (raidid > 0) {

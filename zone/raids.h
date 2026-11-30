@@ -117,6 +117,8 @@ public:
 	bool	IsEngaged();
 	Mob*	GetRaidMainAssistOne();
 	void	RemoveMember(const char *character_name);
+	static void	TakeOut(const std::string& name, const Raid* joining = nullptr);
+	static void	TakeOutOtherBody(uint32 origin_id, bool is_bot);
 	void	DisbandRaid();
 	void	MoveMember(const char *name, uint32 newGroup);
 	void	SetGroupLeader(const char *who, bool glFlag = true);

@@ -210,6 +210,8 @@ void Raid::AddBot(Bot* b, uint32 group, bool raid_leader, bool group_leader, boo
 		return;
 	}
 
+	TakeOut(b->GetName(), this);   // op-raiddup: the REPLACE below moves the row, the clients' raid windows are told by this only
+
 	const auto query = fmt::format(
 		"REPLACE INTO raid_members SET raidid = {}, "
 		"charid = 0, bot_id = {}, groupid = {}, _class = {}, level = {}, name = '{}', "
@@ -289,6 +291,60 @@ void Raid::RemoveMember(const char *character_name)
 	strn0cpy(rga->playername, character_name, sizeof(rga->playername));
 	worldserver.SendPacket(pack);
 	safe_delete(pack);
+}
+
+// op-raiddup: whoever has a raid row leaves that raid, whichever it is and also without a body in the world: the row, the raid windows
+// here and in the other zones. `joining`: the raid that adds the name again now (it is not disbanded when it was its last member).
+void Raid::TakeOut(const std::string& name, const Raid* joining)
+{
+	const uint32 raid_id = database.GetRaidID(name);
+	if (!raid_id) {
+		return;
+	}
+
+	auto* raid = entity_list.GetRaidByID(raid_id);
+	if (raid && raid->IsRaidMember(name.c_str())) {
+		const uint32 gid = raid->GetGroup(name.c_str());
+
+		raid->SetNewRaidLeader(raid->GetPlayerIndex(name.c_str()));
+		raid->SendRaidGroupRemove(name.c_str(), gid);
+		raid->RemoveMember(name.c_str());
+		raid->GroupUpdate(gid);
+
+		if (raid != joining && !raid->RaidCount()) {
+			raid->DisbandRaid();
+		}
+		return;
+	}
+
+	database.QueryDatabase(fmt::format("DELETE FROM raid_members WHERE name = '{}'", Strings::Escape(name)));
+
+	ServerPacket pack(ServerOP_RaidRemove, sizeof(ServerRaidGeneralAction_Struct));
+	auto* rga = (ServerRaidGeneralAction_Struct*)pack.pBuffer;
+	rga->rid         = raid_id;
+	rga->zoneid      = zone->GetZoneID();
+	rga->instance_id = zone->GetInstanceID();
+	strn0cpy(rga->playername, name.c_str(), sizeof(rga->playername));
+	worldserver.SendPacket(&pack);
+}
+
+// op-raiddup: a person stands in a raid in one body. Asked when a body enters the world (Client login, Bot::Spawn), which every way into a
+// raid goes through first: the raid row of the person's other body (in the world it cannot be, bot_origin_state) goes.
+void Raid::TakeOutOtherBody(uint32 origin_id, bool is_bot)
+{
+	auto results = database.QueryDatabase(
+		is_bot ?
+		fmt::format("SELECT `name` FROM `raid_members` WHERE `charid` = {} AND `bot_id` = 0", origin_id) :
+		fmt::format(
+			"SELECT r.`name` FROM `raid_members` r JOIN `bot_origin_links` l ON l.`bot_id` = r.`bot_id` "
+			"WHERE r.`bot_id` > 0 AND l.`character_id` = {}",
+			origin_id
+		)
+	);
+
+	for (auto row = results.begin(); row != results.end(); ++row) {
+		TakeOut(row[0]);
+	}
 }
 
 void Raid::DisbandRaid()
