@@ -2790,6 +2790,10 @@ void Bot::AI_Process()
 // HEAL ROTATION CASTING CHECKS
 	HealRotationChecks();
 
+	if (IsCasting() && AmICastingForHealRotation()) { // begun just now: no step of this tick may interrupt it
+		return;
+	}
+
 	if (GetAttackFlag()) { // Push owner's target onto our hate list
 		SetOwnerTarget(bot_owner);
 	}
@@ -4031,7 +4035,10 @@ bool Bot::CheckIfCasting(float fm_distance) {
 			InterruptSpell();
 		}
 		else if (AmICastingForHealRotation() && m_member_of_heal_rotation->CastingMember() == this) {
-			AdvanceHealRotation(false);
+			// op-healrot: only when its turn has come - skipped before, the next member cast at once and the interval was lost
+			if (m_member_of_heal_rotation->CastingReady()) {
+				AdvanceHealRotation(false);
+			}
 			return true;
 		}
 		else if (GetClass() != Class::Bard) {
@@ -12429,6 +12436,11 @@ bool Bot::AttemptAICastSpell(uint16 spell_type, Mob* tar) {
 				return result;
 			}
 		}
+	}
+
+	// op-healrot: a member of a running heal rotation keeps itself free for its turn while a target of the rotation fights
+	if (!IsCommandedSpell() && IsHealRotationMember() && m_member_of_heal_rotation->InFight()) {
+		return result;
 	}
 
 	if (!IsTaunting() && !IsCommandedSpell() && GetSpellTypeAggroCheck(spell_type) && HasOrMayGetAggro(IsSitting())) {

@@ -79,6 +79,7 @@ public:
 
 	bool IsActive() { return m_is_active; }
 	bool IsHOTActive() { return m_hot_active; }
+	bool InFight();
 	bool CastingReady() { return (Timer::GetCurrentTime() >= m_next_cast_time_ms); }
 	Bot* CastingMember();
 	bool PokeCastingTarget();

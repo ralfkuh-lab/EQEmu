@@ -914,7 +914,15 @@ bool Bot::AIHealRotation(Mob* tar, bool useFastHeals) {
 			botSpell = GetBestBotSpellForFastHeal(this, tar);
 	}
 	else {
-		botSpell = GetBestBotSpellForPercentageHeal(this, tar);
+		// op-healrot: just done with a Complete Heal its recast (1.5 s) still runs - the turn goes on, no small heal in its place
+		for (const auto& s : BotGetSpellsByType(BotSpellTypes::CompleteHeal)) {
+			if (IsCompleteHealSpell(s.spellid) && !CheckSpellRecastTimer(s.spellid)) {
+				return false;
+			}
+		}
+
+		// op-healrot: Complete Heal stands under its own type in our lists; the default type is RegularHeal and never found it
+		botSpell = GetBestBotSpellForPercentageHeal(this, tar, BotSpellTypes::CompleteHeal);
 
 		if (!IsValidSpell(botSpell.SpellId)) {
 			botSpell = GetBestBotSpellForRegularSingleTargetHeal(this, tar);
