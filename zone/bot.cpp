@@ -4044,6 +4044,7 @@ bool Bot::CheckIfCasting(float fm_distance) {
 	if (IsCasting()) {
 		if (IsHealRotationMember() &&
 			m_member_of_heal_rotation->CastingOverride() &&
+			!m_member_of_heal_rotation->Stands() &&
 			m_member_of_heal_rotation->CastingTarget() != nullptr &&
 			m_member_of_heal_rotation->CastingReady() &&
 			m_member_of_heal_rotation->CastingMember() == this &&

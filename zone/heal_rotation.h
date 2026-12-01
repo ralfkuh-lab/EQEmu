@@ -81,6 +81,7 @@ public:
 	bool IsActive() { return m_is_active; }
 	bool IsHOTActive() { return m_hot_active; }
 	bool InFight();
+	bool Stands() { return m_passed_in_row >= m_member_pool.size(); } // nobody could act for a whole round: its members are free
 	bool CastingReady() { return (Timer::GetCurrentTime() >= m_next_cast_time_ms); }
 	Bot* CastingMember();
 	bool PokeCastingTarget();

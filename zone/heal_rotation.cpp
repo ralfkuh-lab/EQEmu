@@ -267,8 +267,7 @@ Bot* HealRotation::CastingMember()
 // op-healrot: the rotation runs and one of its targets stands in a fight (a client has no hate list of his own)
 bool HealRotation::InFight()
 {
-	// (nobody of the chain could act for a whole round: it does not move, its members are free)
-	if (!m_is_active || m_passed_in_row >= m_member_pool.size())
+	if (!m_is_active || Stands())
 		return false;
 
 	for (auto target_iter : m_target_pool) {

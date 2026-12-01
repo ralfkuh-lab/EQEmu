@@ -895,6 +895,16 @@ bool Bot::AIHealRotation(Mob* tar, bool useFastHeals, std::string& why) {
 		return false;
 	}
 
+	// op-healrot: what every AI cast asks (AI_IdleCastCheck ...), before the cast attempt stops a movement that the blocker needs
+	if (IsFeared() || IsSilenced() || IsAmnesiad()) {
+		why = "feared, silenced or amnesiac";
+		return false;
+	}
+
+	if (GetAppearance() == eaDead || delaytimer || spellend_timer.Enabled() || GetHP() < 0) {
+		return false;
+	}
+
 	if (!AI_HasSpells())
 		return false;
 
