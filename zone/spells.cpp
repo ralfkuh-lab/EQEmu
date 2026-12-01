@@ -6780,7 +6780,7 @@ int Client::GetCurrentSongSlots() const
 void Client::InitializeBuffSlots()
 {
 	int max_slots = GetMaxTotalSlots();
-	buffs = new Buffs_Struct[max_slots];
+	buffs = new Buffs_Struct[max_slots]();
 	for(int x = 0; x < max_slots; ++x)
 	{
 		buffs[x].spellid = SPELL_UNKNOWN;
@@ -6796,7 +6796,7 @@ void Client::UninitializeBuffSlots()
 void NPC::InitializeBuffSlots()
 {
 	int max_slots = GetMaxTotalSlots();
-	buffs = new Buffs_Struct[max_slots];
+	buffs = new Buffs_Struct[max_slots]();
 	for (int x = 0; x < max_slots; ++x) {
 		buffs[x].spellid      = SPELL_UNKNOWN;
 		buffs[x].UpdateClient = false;

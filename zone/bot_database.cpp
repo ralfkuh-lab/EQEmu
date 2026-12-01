@@ -815,6 +815,13 @@ bool BotDatabase::LoadBuffs(Bot* b)
 		buffs[buff_count].instrument_mod  = e.instrument_mod;
 		buffs[buff_count].casterid        = 0;
 
+		// as ZoneDatabase::LoadBuffs sets them; bot_buffs does not keep the caster
+		strncpy(buffs[buff_count].caster_name, "", 64);
+		buffs[buff_count].client            = false;
+		buffs[buff_count].RootBreakChance   = 0;
+		buffs[buff_count].virus_spread_time = 0;
+		buffs[buff_count].UpdateClient      = false;
+
 		++buff_count;
 	}
 
