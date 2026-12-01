@@ -12996,7 +12996,8 @@ void Client::Handle_OP_RaidCommand(const EQApplicationPacket* app)
 					raid->RemoveMember(raid_command_packet->leader_name);
 					raid->SendGroupDisband(c_to_disband);
 					raid->GroupUpdate(group);
-					if (!raid->RaidCount()) {
+					// op-logoutall: without a player only rows of camped bots are left (a bot out of its raid group keeps one), nobody can end that raid
+					if (std::none_of(std::begin(raid->members), std::end(raid->members), [](const RaidMember& m) { return m.member_name[0] && !m.is_bot; })) {
 						raid->DisbandRaid();
 					}
 					break;
