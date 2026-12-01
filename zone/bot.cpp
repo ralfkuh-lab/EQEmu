@@ -2734,6 +2734,10 @@ void Bot::AI_Process()
 
 	auto bot_group = GetGroup();
 
+	if (IsHealRotationMember()) {
+		m_member_of_heal_rotation->PassIdleMember(this);
+	}
+
 	// Primary reasons for not processing AI
 	if (!IsAIProcessValid(bot_owner, bot_group, raid)) {
 		return;
@@ -2768,6 +2772,7 @@ void Bot::AI_Process()
 	}
 
 	if (HOLDING || (raid && r_group == RAID_GROUPLESS)) {
+		PassHealRotation(HOLDING ? "held" : "no raid subgroup");
 		TryNonCombatMovementChecks(bot_owner, follow_mob);
 
 		return;
@@ -3997,15 +4002,27 @@ bool Bot::PullingFlagChecks(Client* bot_owner) {
 
 void Bot::HealRotationChecks() {
 	if (IsMyHealRotationSet()) {
-		if (AIHealRotation(HealRotationTarget(), UseHealRotationFastHeals())) {
+		std::string why;
+		if (AIHealRotation(HealRotationTarget(), UseHealRotationFastHeals(), why)) {
 			m_member_of_heal_rotation->SetMemberIsCasting(this);
+			m_member_of_heal_rotation->CastBegun(this);
 			m_member_of_heal_rotation->UpdateTargetHealingStats(HealRotationTarget());
 			AdvanceHealRotation();
+		}
+		else if (!why.empty()) {
+			m_member_of_heal_rotation->PassMember(this, why);
 		}
 		else {
 			m_member_of_heal_rotation->SetMemberIsCasting(this, false);
 			AdvanceHealRotation(false);
 		}
+	}
+}
+
+// op-healrot: this bot cannot act now - when it is its turn the chain goes on without it
+void Bot::PassHealRotation(const std::string& why) {
+	if (IsMyHealRotationSet() || (AmICastingForHealRotation() && m_member_of_heal_rotation->CastingMember() == this)) {
+		m_member_of_heal_rotation->PassMember(this, why);
 	}
 }
 
@@ -4041,6 +4058,9 @@ bool Bot::CheckIfCasting(float fm_distance) {
 			}
 			return true;
 		}
+		else if (AmICastingForHealRotation()) { // op-healrot: its heal is under way, following the leader does not break it off
+			return true;
+		}
 		else if (GetClass() != Class::Bard) {
 			if (IsEngaged()) {
 				return true;
@@ -4069,10 +4089,7 @@ bool Bot::CheckIfIncapacitated() {
 			InterruptSpell();
 		}
 
-		if (IsMyHealRotationSet() || (AmICastingForHealRotation() && m_member_of_heal_rotation->CastingMember() == this)) {
-			AdvanceHealRotation(false);
-			m_member_of_heal_rotation->SetMemberIsCasting(this, false);
-		}
+		PassHealRotation("stunned, mezzed or paused");
 
 		return true;
 	}

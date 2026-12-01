@@ -127,6 +127,7 @@ bool HealRotation::RemoveMemberFromPool(Bot* hr_member)
 			continue;
 
 		m_member_is_casting.erase(hr_member);
+		m_passed.erase(hr_member);
 		m_member_pool.remove(hr_member);
 		valid_state();
 		return true;
@@ -233,6 +234,8 @@ bool HealRotation::Start()
 
 	m_cycle_pool = m_member_pool;
 	m_is_active = true;
+	m_passed.clear();
+	m_passed_in_row = 0;
 
 	return true;
 }
@@ -264,7 +267,8 @@ Bot* HealRotation::CastingMember()
 // op-healrot: the rotation runs and one of its targets stands in a fight (a client has no hate list of his own)
 bool HealRotation::InFight()
 {
-	if (!m_is_active)
+	// (nobody of the chain could act for a whole round: it does not move, its members are free)
+	if (!m_is_active || m_passed_in_row >= m_member_pool.size())
 		return false;
 
 	for (auto target_iter : m_target_pool) {
@@ -322,6 +326,7 @@ Mob* HealRotation::CastingTarget()
 bool HealRotation::AdvanceRotation(bool use_interval)
 {
 	m_cycle_pool.pop_front();
+	m_due_since_ms = 0;
 	m_next_cast_time_ms = Timer::GetCurrentTime();
 	if (use_interval) {
 		m_next_poke_time_ms = m_next_cast_time_ms;
@@ -335,6 +340,51 @@ bool HealRotation::AdvanceRotation(bool use_interval)
 		cycle_refresh();
 
 	return (!m_cycle_pool.empty());
+}
+
+void HealRotation::PassMember(Bot* hr_member, const std::string& why)
+{
+	if (!hr_member || CastingMember() != hr_member)
+		return;
+
+	m_passed[hr_member] = { why, Timer::GetCurrentTime() };
+	++m_passed_in_row;
+	m_member_is_casting[hr_member] = false;
+	AdvanceRotation(false);
+}
+
+// asked by every other member's AI tick: the one whose turn it is may have none
+void HealRotation::PassIdleMember(Bot* asking)
+{
+	if (!m_is_active || !CastingReady() || !PokeCastingTarget()) {
+		m_due_since_ms = 0;
+		return;
+	}
+
+	const uint32 now = Timer::GetCurrentTime();
+	if (!m_due_since_ms) {
+		m_due_since_ms = now;
+	}
+	else if (now - m_due_since_ms >= PASS_IDLE_MEMBER_MS && CastingMember() != asking) {
+		PassMember(CastingMember(), "does not act");
+	}
+}
+
+void HealRotation::CastBegun(Bot* hr_member)
+{
+	m_passed.erase(hr_member);
+	m_passed_in_row = 0;
+}
+
+std::string HealRotation::PassedText()
+{
+	std::string text;
+	for (auto member_iter : m_member_pool) { // (the chain's order)
+		auto p = m_passed.find(member_iter);
+		if (p != m_passed.end())
+			text += fmt::format("{}{} ({}, {} s ago)", text.empty() ? "" : ", ", member_iter->GetCleanName(), p->second.first, (Timer::GetCurrentTime() - p->second.second) / 1000);
+	}
+	return text;
 }
 
 bool HealRotation::IsMemberInPool(Bot* hr_member)

@@ -646,6 +646,13 @@ bool Bot::AIDoSpellCast(int32 i, Mob* tar, int32 mana_cost, uint32* oDontDoAgain
 		dist2 = DistanceSquared(m_Position, tar->GetPosition());
 
 	if (IsValidSpellRange(AIBot_spells[i].spellid, tar) && (mana_cost <= GetMana() || IsBotNonSpellFighter())) {
+		// nU-botslowspam: any movement between the start and the end of a timed cast interrupts it (Mob::CastedSpellFinished: moved 5 units or
+		// more = channelchance 0, no message for a bot). A bot that begins the cast while it is still running (pursuit, follow, combat
+		// positioning) lost every cast of its debuff silently and tried again at the next timer - 385 Walking Sleep in a row (live 2026-11-09).
+		if (IsMoving() && GetClass() != Class::Bard && spells[AIBot_spells[i].spellid].cast_time > 0) {
+			StopMoving();
+		}
+
 		casting_spell_AIindex = i;
 		LogAI("spellid [{}] tar [{}] mana [{}] Name [{}]", AIBot_spells[i].spellid, tar->GetName(), mana_cost, spells[AIBot_spells[i].spellid].name);
 		result = Mob::CastSpell(AIBot_spells[i].spellid, tar->GetID(), EQ::spells::CastingSlot::Gem2, spells[AIBot_spells[i].spellid].cast_time, AIBot_spells[i].manacost == -2 ? 0 : mana_cost, oDontDoAgainBefore, -1, -1, 0, &(AIBot_spells[i].resist_adjust));
@@ -880,7 +887,9 @@ bool Bot::AI_EngagedCastCheck() {
 	return result;
 }
 
-bool Bot::AIHealRotation(Mob* tar, bool useFastHeals) {
+bool Bot::AIHealRotation(Mob* tar, bool useFastHeals, std::string& why) {
+
+	why = "cannot cast";
 
 	if (!tar) {
 		return false;
@@ -917,6 +926,7 @@ bool Bot::AIHealRotation(Mob* tar, bool useFastHeals) {
 		// op-healrot: just done with a Complete Heal its recast (1.5 s) still runs - the turn goes on, no small heal in its place
 		for (const auto& s : BotGetSpellsByType(BotSpellTypes::CompleteHeal)) {
 			if (IsCompleteHealSpell(s.spellid) && !CheckSpellRecastTimer(s.spellid)) {
+				why.clear();
 				return false;
 			}
 		}
@@ -942,6 +952,7 @@ bool Bot::AIHealRotation(Mob* tar, bool useFastHeals) {
 
 	// If there is still no spell id, then there isn't going to be one so we are done
 	if (!IsValidSpell(botSpell.SpellId)) {
+		why = "no heal to cast, or no mana";
 		return false;
 	}
 
@@ -960,6 +971,9 @@ bool Bot::AIHealRotation(Mob* tar, bool useFastHeals) {
 	uint32 TempDontHealMeBeforeTime = tar->DontHealMeBefore();
 	if (IsValidSpellRange(botSpell.SpellId, tar)) {
 		castedSpell = AIDoSpellCast(botSpell.SpellIndex, tar, botSpell.ManaCost, &TempDontHealMeBeforeTime);
+	}
+	else {
+		why = "out of range";
 	}
 
 	if (castedSpell) {

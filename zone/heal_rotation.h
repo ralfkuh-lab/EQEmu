@@ -28,6 +28,7 @@
 #define POKE_PROPAGATION_DELAY 250
 #define ADVANCE_ROTATION_MINIMUM_INTERVAL 100
 #define HEALING_STATS_RESET_INTERVAL 60000
+#define PASS_IDLE_MEMBER_MS 1000 // op-healrot: a member whose turn is due and who does nothing (no AI tick) is passed on after this
 #define HEALING_STATS_RESET_INTERVAL_S 60
 
 #define SAFE_HP_RATIO_ABS 100.0f
@@ -85,6 +86,12 @@ public:
 	bool PokeCastingTarget();
 	Mob* CastingTarget();
 	bool AdvanceRotation(bool use_interval = true);
+
+	// op-healrot: a member that cannot act at its turn never holds the others up
+	void PassMember(Bot* hr_member, const std::string& why);
+	void PassIdleMember(Bot* asking);
+	void CastBegun(Bot* hr_member);
+	std::string PassedText();
 
 	std::list<Bot*>* MemberList() { return &m_member_pool; }
 	std::list<Bot*>* CycleList() { return &m_cycle_pool; }
@@ -145,6 +152,10 @@ private:
 	std::list<Mob*> m_target_pool;
 
 	std::map<Bot*, bool> m_member_is_casting;
+
+	std::map<Bot*, std::pair<std::string, uint32>> m_passed; // why and when, until its next cast
+	uint32 m_passed_in_row = 0;                              // since the last cast of the chain
+	uint32 m_due_since_ms  = 0;
 
 	std::map<Mob*, HealingStats> m_target_healing_stats_1;
 	std::map<Mob*, HealingStats> m_target_healing_stats_2;

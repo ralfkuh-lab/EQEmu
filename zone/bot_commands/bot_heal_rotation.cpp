@@ -18,6 +18,8 @@
 #include "zone/bot_command.h"
 #include "zone/client.h"
 #include "zone/entity.h"
+#include "zone/groups.h"
+#include "zone/raids.h"
 
 #include <algorithm>
 
@@ -43,6 +45,14 @@ void bot_command_heal_chain(Client* c, const Seperator* sep)
 		return;
 	}
 
+	// the caller's own raid by its rows (also who stands in no subgroup), else his group - never another raid in the zone
+	Raid*  raid  = entity_list.GetRaidByClient(c);
+	Group* group = c->GetGroup();
+
+	auto in_reach = [&](Mob* m) {
+		return m == c || (raid ? raid->IsRaidMember(m->GetName()) : group && group == m->GetGroup());
+	};
+
 	auto refuse = [&](const std::string& why) {
 		c->Message(Chat::White, "HEALCHAIN refused: %s", why.c_str());
 	};
@@ -52,7 +62,7 @@ void bot_command_heal_chain(Client* c, const Seperator* sep)
 
 	if (!list && verb != "stop") {
 		target = entity_list.GetMob(sep->arg[2]);
-		if (!target || !(target == c || c->IsInGroupOrRaid(target)) || !IsHealRotationTargetMobType(target)) {
+		if (!target || !in_reach(target) || !IsHealRotationTargetMobType(target)) {
 			refuse(fmt::format("{} is not here in your raid or group", sep->arg[2]));
 			return;
 		}
@@ -68,7 +78,7 @@ void bot_command_heal_chain(Client* c, const Seperator* sep)
 			}
 
 			Bot* b = entity_list.GetBotByBotName(sep->arg[i]);
-			if (!b || !c->IsInGroupOrRaid(b)) {
+			if (!b || !in_reach(b)) {
 				refuse(fmt::format("{} is no bot here in your raid or group", sep->arg[i]));
 				return;
 			}
@@ -76,13 +86,21 @@ void bot_command_heal_chain(Client* c, const Seperator* sep)
 				refuse(fmt::format("{} is no cleric, druid or shaman", b->GetCleanName()));
 				return;
 			}
-			if (std::find(members.begin(), members.end(), b) == members.end()) {
-				members.push_back(b);
+			if (std::find(members.begin(), members.end(), b) != members.end()) {
+				refuse(fmt::format("{} twice", b->GetCleanName()));
+				return;
 			}
+			members.push_back(b);
 		}
 
 		if (members.empty()) {
 			refuse("no member");
+			return;
+		}
+
+		// (all or nothing: whatever could fail below is asked here, before the old chain ends)
+		if (static_cast<int>(members.size()) > RuleI(Bots, HealRotationMaxMembers) || RuleI(Bots, HealRotationMaxTargets) < 1) {
+			refuse(fmt::format("the server's rules allow {} members", RuleI(Bots, HealRotationMaxMembers)));
 			return;
 		}
 	}
@@ -90,7 +108,7 @@ void bot_command_heal_chain(Client* c, const Seperator* sep)
 	// one chain per raid: a start replaces the one that runs, also a target's or a member's other rotation
 	if (!list) {
 		for (const auto& e : entity_list.GetBotList()) {
-			if (e.second && c->IsInGroupOrRaid(e.second)) {
+			if (e.second && in_reach(e.second)) {
 				e.second->LeaveHealRotationMemberPool();
 			}
 		}
@@ -104,22 +122,26 @@ void bot_command_heal_chain(Client* c, const Seperator* sep)
 		) * 1000;
 
 		target->LeaveHealRotationTargetPool();
-		members.front()->CreateHealRotation(interval_ms, false, false, true);
 
-		auto rotation = members.front()->MemberOfHealRotation();
-		for (auto b : members) {
-			if (b != members.front()) {
-				b->JoinHealRotationMemberPool(rotation);
-			}
+		bool built = members.front()->CreateHealRotation(interval_ms, false, false, true);
+		for (size_t i = 1; built && i < members.size(); ++i) {
+			built = members[i]->JoinHealRotationMemberPool(members.front()->MemberOfHealRotation());
 		}
 
-		target->JoinHealRotationTargetPool(rotation);
-		(*rotation)->Start();
+		built = built && target->JoinHealRotationTargetPool(members.front()->MemberOfHealRotation());
+		built = built && (*members.front()->MemberOfHealRotation())->Start();
+		if (!built) {
+			for (auto b : members) {
+				b->LeaveHealRotationMemberPool();
+			}
+			refuse("the rotation could not be built, no chain runs now");
+			return;
+		}
 	}
 
 	// what stands now, read back from the rotation itself; one line for the panel (eqagent/healchain.py)
 	for (const auto& e : entity_list.GetBotList()) {
-		if (!e.second || !c->IsInGroupOrRaid(e.second) || !e.second->IsHealRotationMember()) {
+		if (!e.second || !in_reach(e.second) || !e.second->IsHealRotationMember()) {
 			continue;
 		}
 
@@ -133,13 +155,16 @@ void bot_command_heal_chain(Client* c, const Seperator* sep)
 			targets += (targets.empty() ? "" : ",") + std::string(m->GetCleanName());
 		}
 
+		const std::string passed = rotation->PassedText();
+
 		c->Message(
 			Chat::White,
-			"HEALCHAIN %s interval=%u target=%s members=%s",
+			"HEALCHAIN %s interval=%u target=%s members=%s%s",
 			rotation->IsActive() ? "active" : "inactive",
 			rotation->IntervalS(),
 			targets.empty() ? "-" : targets.c_str(),
-			names.c_str()
+			names.c_str(),
+			passed.empty() ? "" : (" passed=" + passed).c_str()
 		);
 		return;
 	}

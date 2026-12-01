@@ -495,7 +495,7 @@ public:
 	bool AI_EngagedCastCheck() override;
 	bool AI_PursueCastCheck() override;
 	bool AI_IdleCastCheck() override;
-	bool AIHealRotation(Mob* tar, bool useFastHeals);
+	bool AIHealRotation(Mob* tar, bool useFastHeals, std::string& why); // why: it cannot act (empty: a cast, or only the recast)
 	bool GetPauseAI() const { return _pauseAI; }
 	void SetPauseAI(bool pause_flag) { _pauseAI = pause_flag; }
 	bool IsCommandedSpell() const { return _commandedSpell; }
@@ -1150,6 +1150,7 @@ public:
 	void SetBerserkState();
 	bool CheckIfCasting(float fm_distance);
 	void HealRotationChecks();
+	void PassHealRotation(const std::string& why);
 
 	void SetCombatJitter();
 	bool DoCombatPositioning(const CombatPositioningInput& input);
