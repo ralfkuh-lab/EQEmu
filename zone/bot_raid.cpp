@@ -120,9 +120,9 @@ void Raid::HandleOfflineBots(uint32 owner) {
 		if (IsRaidMember(b.bot_name)) {
 			for (const auto& m: members) {
 				if (m.is_bot && strcmp(m.member_name, b.bot_name) == 0) {
-					uint32 gid = GetGroup(m.member_name);
-					SendRaidGroupRemove(m.member_name, gid);
-					RemoveMember(m.member_name);
+					uint32 gid = GetGroup(b.bot_name);
+					SendRaidGroupRemove(b.bot_name, gid);
+					RemoveMember(b.bot_name);
 					GroupUpdate(gid);
 					if (!RaidCount()) {
 						DisbandRaid();

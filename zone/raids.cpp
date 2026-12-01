@@ -255,24 +255,26 @@ void Raid::AddBot(Bot* b, uint32 group, bool raid_leader, bool group_leader, boo
 
 void Raid::RemoveMember(const char *character_name)
 {
-	std::string query = StringFormat("DELETE FROM raid_members where name='%s'", character_name);
+	const std::string name = character_name; // (a caller may name a row of `members`, LearnMembers puts another one there)
+
+	std::string query = StringFormat("DELETE FROM raid_members where name='%s'", name.c_str());
 	auto results = database.QueryDatabase(query);
 
-	auto* c = entity_list.GetClientByName(character_name);
+	auto* c = entity_list.GetClientByName(name.c_str());
 
 	disbandCheck = true;
-	SendRaidRemoveAll(character_name);
+	SendRaidRemoveAll(name.c_str());
 	SendRaidDisband(c);
 	LearnMembers();
 	VerifyRaid();
-	ForgetBody(character_name);
+	ForgetBody(name.c_str());
 
 	auto pack = new ServerPacket(ServerOP_RaidRemove, sizeof(ServerRaidGeneralAction_Struct));
 	auto* rga = (ServerRaidGeneralAction_Struct*)pack->pBuffer;
 	rga->rid         = GetID();
 	rga->instance_id = zone->GetInstanceID();
 	rga->zoneid      = zone->GetZoneID();
-	strn0cpy(rga->playername, character_name, sizeof(rga->playername));
+	strn0cpy(rga->playername, name.c_str(), sizeof(rga->playername));
 	worldserver.SendPacket(pack);
 	safe_delete(pack);
 }
