@@ -976,6 +976,10 @@ bool Bot::AIHealRotation(Mob* tar, bool useFastHeals, std::string& why) {
 		why = "out of range";
 	}
 
+	if (!castedSpell && GetMana() < spells[botSpell.SpellId].mana) {
+		why = "no mana";
+	}
+
 	if (castedSpell) {
 		RaidGroupSay(
 			fmt::format(
