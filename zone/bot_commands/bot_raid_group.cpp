@@ -153,3 +153,26 @@ void bot_command_raid_group(Client *c, const Seperator *sep)
 	raid->GroupUpdate(free_gid);
 	c->Message(Chat::White, "Added %zu bot(s) to raid group %u.", bots.size(), free_gid + 1);
 }
+
+// op-logoutall: the RoF2 client ignores the name of `/raiddisband <name>` (it takes the caller, or its raid window's selection, out)
+void bot_command_raid_remove(Client *c, const Seperator *sep)
+{
+	if (helper_command_alias_fail(c, "bot_command_raid_remove", sep->arg[0], "raidremove")) {
+		return;
+	}
+	if (helper_is_help_or_usage(sep->arg[1]) || !sep->arg[1][0]) {
+		c->Message(Chat::White, "usage: %s <name> [<name> ...]", sep->arg[0]);
+		return;
+	}
+
+	Raid* raid = entity_list.GetRaidByClient(c);
+	for (uint16 i = 1; i <= sep->argnum; ++i) {
+		const std::string name = sep->arg[i];
+		if (!raid || !raid->IsRaidMember(name.c_str()) || Strings::EqualFold(name, c->GetName())) {
+			c->Message(Chat::Red, "%s is not another member of your raid.", name.c_str());
+			continue;
+		}
+		Raid::TakeOut(name);
+		c->Message(Chat::White, "%s is out of your raid.", name.c_str());
+	}
+}

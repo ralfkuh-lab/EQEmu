@@ -311,7 +311,7 @@ void Raid::TakeOut(const std::string& name, const Raid* joining)
 		raid->RemoveMember(name.c_str());
 		raid->GroupUpdate(gid);
 
-		if (raid != joining && !raid->RaidCount()) {
+		if (raid != joining && !raid->PlayerCount()) {
 			raid->DisbandRaid();
 		}
 		return;
@@ -326,6 +326,15 @@ void Raid::TakeOut(const std::string& name, const Raid* joining)
 	rga->instance_id = zone->GetInstanceID();
 	strn0cpy(rga->playername, name.c_str(), sizeof(rga->playername));
 	worldserver.SendPacket(&pack);
+
+	// (op-logoutall: the raid is not loaded in this zone, the same rule on its rows)
+	auto players = database.QueryDatabase(fmt::format("SELECT COUNT(*) FROM raid_members WHERE raidid = {} AND bot_id = 0", raid_id));
+	if (players.Success() && players.RowCount() && !Strings::ToInt(players.begin()[0])) {
+		database.QueryDatabase(fmt::format("DELETE FROM raid_members WHERE raidid = {}", raid_id));
+		pack.opcode = ServerOP_RaidDisband;
+		strn0cpy(rga->playername, " ", sizeof(rga->playername));
+		worldserver.SendPacket(&pack);
+	}
 }
 
 // op-raiddup: a person stands in a raid in one body. Asked when a body enters the world (Client login, Bot::Spawn), which every way into a
@@ -614,6 +623,12 @@ uint8 Raid::RaidCount()
 		}
 	}
 	return count;
+}
+
+// op-logoutall: without a player a raid holds only rows of bots (camped, or a bot out of its raid group), nobody can end it: it is disbanded
+uint8 Raid::PlayerCount() const
+{
+	return std::count_if(std::begin(members), std::end(members), [](const RaidMember& m) { return m.member_name[0] && !m.is_bot; });
 }
 
 uint32 Raid::GetGroup(const char *name)

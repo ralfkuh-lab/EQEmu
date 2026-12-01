@@ -137,6 +137,7 @@ public:
 	uint32	GetFreeGroup();
 	uint8	GroupCount(uint32 gid);
 	uint8	RaidCount();
+	uint8	PlayerCount() const;
 	uint32	GetHighestLevel();
 	uint32	GetLowestLevel();
 	uint32	GetGroup(const char *name);
