@@ -1319,19 +1319,15 @@ void Raid::SendRaidRemove(const char *who, Client *to)
 
 void Raid::SendRaidRemoveAll(const char *who)
 {
-	for (const auto& m : members) {
-		if (strcmp(m.member_name, who) == 0) {
-			auto outapp = new EQApplicationPacket(OP_RaidUpdate, sizeof(RaidGeneral_Struct));
-			auto rg = (RaidGeneral_Struct*)outapp->pBuffer;
-			rg->action = raidRemove2;
-			strn0cpy(rg->leader_name, who, 64);
-			strn0cpy(rg->player_name, who, 64);
-			rg->parameter = 0;
-			QueuePacket(outapp);
-			safe_delete(outapp);
-			return;
-		}
-	}
+	// (also for a name that is no member any more: of several taken out at once another zone has read the rows before their messages come)
+	auto outapp = new EQApplicationPacket(OP_RaidUpdate, sizeof(RaidGeneral_Struct));
+	auto rg = (RaidGeneral_Struct*)outapp->pBuffer;
+	rg->action = raidRemove2;
+	strn0cpy(rg->leader_name, who, 64);
+	strn0cpy(rg->player_name, who, 64);
+	rg->parameter = 0;
+	QueuePacket(outapp);
+	safe_delete(outapp);
 }
 
 void Raid::SendRaidDisband(Client *to)
