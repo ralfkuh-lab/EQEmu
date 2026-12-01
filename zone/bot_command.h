@@ -1075,6 +1075,7 @@ void bot_command_pickpocket(Client* c, const Seperator* sep);
 void bot_command_precombat(Client* c, const Seperator* sep);
 void bot_command_pull(Client *c, const Seperator *sep);
 void bot_command_raid_group(Client *c, const Seperator *sep);
+void bot_command_raid_leave(Client *c, const Seperator *sep);
 void bot_command_raid_remove(Client *c, const Seperator *sep);
 void bot_command_release(Client *c, const Seperator *sep);
 void bot_command_sit_hp_percent(Client* c, const Seperator* sep);

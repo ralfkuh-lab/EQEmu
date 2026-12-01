@@ -172,7 +172,35 @@ void bot_command_raid_remove(Client *c, const Seperator *sep)
 			c->Message(Chat::Red, "%s is not another member of your raid.", name.c_str());
 			continue;
 		}
+		// (an absent leader must not lock the raid, a player in the world, in whichever zone, leaves by himself: ^raidleave)
+		auto in_world = database.QueryDatabase(
+			fmt::format(
+				"SELECT COALESCE(s.`mode` = 'client', c.`ingame`) FROM `character_data` c "
+				"LEFT JOIN `bot_origin_state` s ON s.`character_id` = c.`id` WHERE c.`name` = '{}'",
+				Strings::Escape(name)
+			)
+		);
+		if (!in_world.Success() || (in_world.RowCount() && Strings::ToBool(in_world.begin()[0]))) {
+			c->Message(Chat::Red, "%s is in the world.", name.c_str());
+			continue;
+		}
 		Raid::TakeOut(name);
 		c->Message(Chat::White, "%s is out of your raid.", name.c_str());
 	}
+}
+
+// op-logoutall: `/raiddisband` of the RoF2 client takes what is selected in its raid window out; this names nobody but the caller
+void bot_command_raid_leave(Client *c, const Seperator *sep)
+{
+	if (helper_command_alias_fail(c, "bot_command_raid_leave", sep->arg[0], "raidleave")) {
+		return;
+	}
+
+	Raid* raid = entity_list.GetRaidByClient(c);
+	if (!raid) {
+		c->Message(Chat::Red, "You are in no raid.");
+		return;
+	}
+	raid->VerifyRaid();
+	raid->Leave(c);
 }

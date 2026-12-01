@@ -118,6 +118,8 @@ public:
 	Mob*	GetRaidMainAssistOne();
 	void	RemoveMember(const char *character_name);
 	static void	TakeOut(const std::string& name, const Raid* joining = nullptr);
+	void	Leave(Client* c);
+	void	ForgetBody(const char* name);
 	static void	TakeOutOtherBody(uint32 origin_id, bool is_bot);
 	void	DisbandRaid();
 	void	MoveMember(const char *name, uint32 newGroup);

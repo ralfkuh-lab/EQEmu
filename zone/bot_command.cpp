@@ -169,7 +169,8 @@ int bot_command_init(void)
 		bot_command_add("precombat", "Sets flag used to determine pre-combat behavior", AccountStatus::Player, bot_command_precombat) ||
 		bot_command_add("pull", "Orders a designated bot to 'pull' an enemy", AccountStatus::Player, bot_command_pull) ||
 		bot_command_add("raidgroup", "Adds 1-6 controlled bots together into a free raid subgroup", AccountStatus::Player, bot_command_raid_group) ||
-		bot_command_add("raidremove", "Removes members of your raid by name, also those that are not in the world", AccountStatus::Player, bot_command_raid_remove) ||
+		bot_command_add("raidleave", "You and the bots you control leave the raid", AccountStatus::Player, bot_command_raid_leave) ||
+		bot_command_add("raidremove", "Removes bots and absent players from your raid by name", AccountStatus::Player, bot_command_raid_remove) ||
 		bot_command_add("release", "Releases a suspended bot's AI processing (with hate list wipe)", AccountStatus::Player, bot_command_release) ||
 		bot_command_add("setassistee", "Sets your target to be the person your bots assist. Bots will always assist you before others", AccountStatus::Player, bot_command_set_assistee) ||
 		bot_command_add("sithppercent", "HP threshold for a bot to start sitting in combat if allowed", AccountStatus::Player, bot_command_sit_hp_percent) ||

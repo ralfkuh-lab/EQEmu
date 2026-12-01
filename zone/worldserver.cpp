@@ -1369,11 +1369,11 @@ void WorldServer::HandleMessage(uint16 opcode, const EQ::Net::Packet &p)
 				r->SendRaidRemoveAll(rga->playername);
 				Client *rem = entity_list.GetClientByName(rga->playername);
 				if (rem) {
-					rem->LeaveRaidXTargets(r);
 					r->SendRaidDisband(rem);
 				}
 				r->LearnMembers();
 				r->VerifyRaid();
+				r->ForgetBody(rga->playername);
 			}
 		}
 		break;
@@ -1387,6 +1387,9 @@ void WorldServer::HandleMessage(uint16 opcode, const EQ::Net::Packet &p)
 			Raid *r = entity_list.GetRaidByID(rga->rid);
 			if (r) {
 				r->SendRaidDisbandAll();
+				for (const auto& m : r->members) {
+					r->ForgetBody(m.member_name);
+				}
 				r->LearnMembers();
 				r->VerifyRaid();
 			}

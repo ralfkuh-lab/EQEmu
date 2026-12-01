@@ -12987,18 +12987,7 @@ void Client::Handle_OP_RaidCommand(const EQApplicationPacket* app)
 				//Added to remove all bots if the Bot_Owner is removed from the Raid
 				//Does not camp the Bots, just removes from the raid
 				if (c_to_disband) {
-					uint32 i = raid->GetPlayerIndex(raid_command_packet->leader_name);
-					raid->RemoveRaidDelegates(raid_command_packet->leader_name);
-					raid->SendRemoveAllRaidXTargets(raid_command_packet->leader_name);
-					raid->SetNewRaidLeader(i);
-					raid->HandleBotGroupDisband(c_to_disband->CharacterID());
-					raid->HandleOfflineBots(c_to_disband->CharacterID());
-					raid->RemoveMember(raid_command_packet->leader_name);
-					raid->SendGroupDisband(c_to_disband);
-					raid->GroupUpdate(group);
-					if (!raid->PlayerCount()) {
-						raid->DisbandRaid();
-					}
+					raid->Leave(c_to_disband);
 					break;
 				} else if (b_to_disband) {
 					uint32 gid = raid->GetGroup(b_to_disband->GetName());

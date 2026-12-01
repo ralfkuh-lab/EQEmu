@@ -258,30 +258,14 @@ void Raid::RemoveMember(const char *character_name)
 	std::string query = StringFormat("DELETE FROM raid_members where name='%s'", character_name);
 	auto results = database.QueryDatabase(query);
 
-	auto* b = entity_list.GetBotByBotName(character_name);
 	auto* c = entity_list.GetClientByName(character_name);
-
-	if (RuleB(Bots, Enabled) && b) {
-		b = entity_list.GetBotByBotName(character_name);
-		b->SetFollowID(b->GetOwner()->CastToClient()->GetID());
-		b->SetTarget(nullptr);
-		b->SetRaidGrouped(false);
-		b->p_raid_instance = nullptr;
-		b->SetStoredRaid(nullptr);
-		b->SetVerifiedRaid(false);
-	}
 
 	disbandCheck = true;
 	SendRaidRemoveAll(character_name);
 	SendRaidDisband(c);
 	LearnMembers();
 	VerifyRaid();
-
-	if (c) {
-		c->SetRaidGrouped(false);
-		c->LeaveRaidXTargets(this);
-		c->p_raid_instance = nullptr;
-	}
+	ForgetBody(character_name);
 
 	auto pack = new ServerPacket(ServerOP_RaidRemove, sizeof(ServerRaidGeneralAction_Struct));
 	auto* rga = (ServerRaidGeneralAction_Struct*)pack->pBuffer;
@@ -303,37 +287,68 @@ void Raid::TakeOut(const std::string& name, const Raid* joining)
 	}
 
 	auto* raid = entity_list.GetRaidByID(raid_id);
-	if (raid && raid->IsRaidMember(name.c_str())) {
-		const uint32 gid = raid->GetGroup(name.c_str());
+	if (!raid) {   // (known in other zones only, or nowhere: the same way as a member's login)
+		raid = new Raid(raid_id);
+		entity_list.AddRaid(raid, raid_id);
+		raid->LoadLeadership();
+		raid->GetRaidDetails();
+	}
+	raid->LearnMembers();
+	raid->VerifyRaid();
 
-		raid->SetNewRaidLeader(raid->GetPlayerIndex(name.c_str()));
-		raid->SendRaidGroupRemove(name.c_str(), gid);
-		raid->RemoveMember(name.c_str());
-		raid->GroupUpdate(gid);
+	const uint32 gid = raid->GetGroup(name.c_str());
 
-		if (raid != joining && !raid->PlayerCount()) {
-			raid->DisbandRaid();
+	raid->SetNewRaidLeader(raid->GetPlayerIndex(name.c_str()));
+	raid->SendRaidGroupRemove(name.c_str(), gid);
+	raid->RemoveMember(name.c_str());
+	raid->GroupUpdate(gid);
+
+	if (raid != joining && !raid->PlayerCount()) {
+		raid->DisbandRaid();
+	}
+}
+
+// op-logoutall: a player leaves with the bots he controls (RaidCommandDisband of a client, `^raidleave`)
+void Raid::Leave(Client* c)
+{
+	const std::string name = c->GetName();
+	const uint32      gid  = GetGroup(name.c_str());
+
+	RemoveRaidDelegates(name.c_str());
+	SendRemoveAllRaidXTargets(name.c_str());
+	SetNewRaidLeader(GetPlayerIndex(name.c_str()));
+	HandleBotGroupDisband(c->CharacterID());
+	HandleOfflineBots(c->CharacterID());
+	RemoveMember(name.c_str());
+	SendGroupDisband(c);
+	GroupUpdate(gid);
+
+	if (!PlayerCount()) {
+		DisbandRaid();
+	}
+}
+
+// op-logoutall: what a body in this zone still holds of this raid when its row is gone (here, or taken out in another zone)
+void Raid::ForgetBody(const char* name)
+{
+	auto* b = entity_list.GetBotByBotName(name);
+	auto* c = entity_list.GetClientByName(name);
+
+	if (RuleB(Bots, Enabled) && b) {
+		if (b->GetOwner()) {
+			b->SetFollowID(b->GetOwner()->GetID());
 		}
-		return;
+		b->SetTarget(nullptr);
+		b->SetRaidGrouped(false);
+		b->p_raid_instance = nullptr;
+		b->SetStoredRaid(nullptr);
+		b->SetVerifiedRaid(false);
 	}
 
-	database.QueryDatabase(fmt::format("DELETE FROM raid_members WHERE name = '{}'", Strings::Escape(name)));
-
-	ServerPacket pack(ServerOP_RaidRemove, sizeof(ServerRaidGeneralAction_Struct));
-	auto* rga = (ServerRaidGeneralAction_Struct*)pack.pBuffer;
-	rga->rid         = raid_id;
-	rga->zoneid      = zone->GetZoneID();
-	rga->instance_id = zone->GetInstanceID();
-	strn0cpy(rga->playername, name.c_str(), sizeof(rga->playername));
-	worldserver.SendPacket(&pack);
-
-	// (op-logoutall: the raid is not loaded in this zone, the same rule on its rows)
-	auto players = database.QueryDatabase(fmt::format("SELECT COUNT(*) FROM raid_members WHERE raidid = {} AND bot_id = 0", raid_id));
-	if (players.Success() && players.RowCount() && !Strings::ToInt(players.begin()[0])) {
-		database.QueryDatabase(fmt::format("DELETE FROM raid_members WHERE raidid = {}", raid_id));
-		pack.opcode = ServerOP_RaidDisband;
-		strn0cpy(rga->playername, " ", sizeof(rga->playername));
-		worldserver.SendPacket(&pack);
+	if (c) {
+		c->SetRaidGrouped(false);
+		c->LeaveRaidXTargets(this);
+		c->p_raid_instance = nullptr;
 	}
 }
 
@@ -363,6 +378,10 @@ void Raid::DisbandRaid()
 		GetID()
 	);
 	auto results = database.QueryDatabase(query);
+
+	for (const auto& m : members) {   // (bots may still be here: a raid ends with its last player)
+		ForgetBody(m.member_name);
+	}
 
 	LearnMembers();
 	VerifyRaid();
@@ -2309,17 +2328,21 @@ void Raid::RaidSay(const char* msg, const char* from, uint8 language, uint8 lang
 void Raid::SetNewRaidLeader(uint32 i)
 {
 	if (members[i].is_raid_leader) {
+		// op-logoutall: somebody in this zone, else any other player of the raid (in another zone, zoning, logged out)
+		std::string was = members[i].member_name, next;
 		for (const auto& m : members) {
-			if (m.is_bot) {
-				continue;
+			if (!m.is_bot && m.member_name[0] && was != m.member_name && (next.empty() || m.member)) {
+				next = m.member_name;
+				if (m.member) {
+					break;
+				}
 			}
+		}
 
-			if (m.member && strlen(m.member_name) > 0 && strcmp(m.member_name, members[i].member_name) != 0) {
-				SetRaidLeader(members[i].member_name, m.member_name);
-				UpdateRaidAAs();
-				SendAllRaidLeadershipAA();
-				break;
-			}
+		if (!next.empty()) {
+			SetRaidLeader(was.c_str(), next.c_str());
+			UpdateRaidAAs();
+			SendAllRaidLeadershipAA();
 		}
 	}
 }
