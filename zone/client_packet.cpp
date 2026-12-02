@@ -1401,7 +1401,10 @@ void Client::Handle_Connect_OP_ZoneEntry(const EQApplicationPacket *app)
 	uint64 auth_origin_session = m_origin_auth_session;
 	// a pending claim ignores every further packet (HandlePacket); the stored original resumes here with its auth consumed
 	if (!m_zone_entry_resuming && !zone->GetAuth(ip, cze->char_name, &WID, &account_id, &character_id, &admin, lskey, &tellsoff, &auth_origin_session)) {
-		LogClientLogin("[{}] failed zone auth check", cze->char_name);
+		// the packet's name is unchecked here and Out reads its message as a printf format: pass it as an argument
+		if (auto ls = EQEmuLogSys::Instance(); ls && ls->IsLogEnabled(Logs::General, Logs::ClientLogin)) {
+			ls->Out(Logs::General, Logs::ClientLogin, __FILE__, __func__, __LINE__, "[%s] failed zone auth check", cze->char_name);
+		}
 		if (!m_entry_auth_failed) {   // once per connection, written with its end (OnDisconnect)
 			m_entry_auth_failed = true;
 			EntryStep("auth missing");
