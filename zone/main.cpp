@@ -511,9 +511,12 @@ int main(int argc, char **argv)
 	std::chrono::time_point<std::chrono::system_clock> frame_prev = std::chrono::system_clock::now();
 	std::unique_ptr<EQ::Net::WebsocketServer>          ws_server;
 
+	std::chrono::steady_clock::time_point slow_pass_logged; // op-zonetrace: a slow main loop pass, one line a second at most
+
 	auto loop_fn = [&](EQ::Timer *t) {
 		//Advance the timer to our current point in time
 		Timer::SetCurrentTime();
+		const auto pass_start = std::chrono::steady_clock::now();
 		BOTORIGIN_HOOK(BotOriginHook::ContentProbe(database, content_db);)
 
 		/**
@@ -638,6 +641,13 @@ int main(int argc, char **argv)
 				UpdateWhoTimer.SetTimer(RuleI(Zone, UpdateWhoTimer) * 1000); // in-case it was changed
 				entity_list.UpdateWho();
 			}
+		}
+
+		const auto pass_end = std::chrono::steady_clock::now();
+		const auto pass_ms  = std::chrono::duration_cast<std::chrono::milliseconds>(pass_end - pass_start).count();
+		if ((pass_ms > 250 || frame_time > 0.25) && pass_end - slow_pass_logged >= std::chrono::seconds(1)) {
+			slow_pass_logged = pass_end;
+			LogInfo("Main loop pass took [{}] ms, it began [{:.0f}] ms after the one before", pass_ms, frame_time * 1000.0);
 		}
 	};
 

@@ -1273,6 +1273,26 @@ void Client::Handle_Connect_OP_ZoneComplete(const EQApplicationPacket *app)
 	return;
 }
 
+void Client::EntryStep(const std::string& step)
+{
+	const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - m_entry_start).count();
+	m_entry_steps += fmt::format(" | {} +{}", step, ms);
+}
+
+void Client::EntryLog()
+{
+	const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(m_entry_accepted.time_since_epoch()).count();
+	const time_t seconds = ms / 1000;
+	char clock[16] = {};
+	strftime(clock, sizeof(clock), "%H:%M:%S", localtime(&seconds));
+	const auto line = fmt::format("Zone entry [{}] accepted {}.{:03}{}", m_entry_name, clock, ms % 1000, m_entry_steps);
+	m_entry_steps.clear();
+	// Out reads its message as a printf format: the line goes in as an argument
+	if (auto ls = EQEmuLogSys::Instance(); ls && ls->IsLogEnabled(Logs::General, Logs::Info)) {
+		ls->Out(Logs::General, Logs::Info, __FILE__, __func__, __LINE__, "%s", line.c_str());
+	}
+}
+
 void Client::ClearZoneEntryClaim()
 {
 	m_zone_entry_claim.Clear();
@@ -1324,12 +1344,15 @@ void Client::ZoneEntryClaimTick()
 		return;
 	}
 
+	const int attempt = m_zone_entry_claim.Attempts() + 1;
+	EntryStep(fmt::format("claim {} starts", attempt));
 #ifdef BOTORIGIN_TEST_HOOKS
 	const auto status = BotOriginHook::ClaimStatus<BotOriginState::Status>(false, [&] { return BotOriginState::ClaimClient(database, character_id, m_origin_auth_session); });
 	LogInfo("BOTORIGIN_HOOK claim attempt {} of char [{}] session {}: status {}", m_zone_entry_claim.Attempts() + 1, character_id, m_origin_auth_session, static_cast<int>(status));
 #else
 	const auto status = BotOriginState::ClaimClient(database, character_id, m_origin_auth_session);
 #endif
+	EntryStep(fmt::format("claim {} status {}", attempt, static_cast<int>(status)));
 	switch (m_zone_entry_claim.Tick(status)) {
 		case BotOriginState::PendingClaim::Step::Wait:
 			return;
@@ -1338,6 +1361,7 @@ void Client::ZoneEntryClaimTick()
 			std::unique_ptr<EQApplicationPacket> original(std::move(m_zone_entry_retry));
 			ClearZoneEntryClaim();
 			m_zone_entry_resuming = true;
+			EntryStep("claim done");
 			Handle_Connect_OP_ZoneEntry(original.get());
 			return;
 		}
@@ -1360,6 +1384,10 @@ void Client::Handle_Connect_OP_ZoneEntry(const EQApplicationPacket *app)
 
 	conn_state = ReceivedZoneEntry;
 
+	if (!m_zone_entry_resuming && !m_entry_auth_failed) {
+		EntryStep("OP_ZoneEntry");
+	}
+
 	SetClientVersion(Connection()->ClientVersion());
 	m_ClientVersionBit = EQ::versions::ConvertClientVersionToClientVersionBit(Connection()->ClientVersion());
 
@@ -1374,11 +1402,20 @@ void Client::Handle_Connect_OP_ZoneEntry(const EQApplicationPacket *app)
 	// a pending claim ignores every further packet (HandlePacket); the stored original resumes here with its auth consumed
 	if (!m_zone_entry_resuming && !zone->GetAuth(ip, cze->char_name, &WID, &account_id, &character_id, &admin, lskey, &tellsoff, &auth_origin_session)) {
 		LogClientLogin("[{}] failed zone auth check", cze->char_name);
+		if (!m_entry_auth_failed) {   // once per connection, written with its end (OnDisconnect)
+			m_entry_auth_failed = true;
+			EntryStep("auth missing");
+		}
 		if (nullptr != client) {
 			client->Save();
 			client->Kick("Failed auth check");
 		}
 		return;
+	}
+
+	if (!m_zone_entry_resuming) {
+		m_entry_name = cze->char_name;   // only the name the zone auth knows
+		EntryStep("auth");
 	}
 
 	// nS-botorigin2 (sharing on): this zone process becomes the holder of the character's bot_origin_state row, with
@@ -1400,6 +1437,7 @@ void Client::Handle_Connect_OP_ZoneEntry(const EQApplicationPacket *app)
 #else
 		const auto status = BotOriginState::ClaimClient(database, character_id, auth_origin_session);
 #endif
+		EntryStep(fmt::format("claim 1 status {}", static_cast<int>(status)));
 		switch (m_zone_entry_claim.Begin(status)) {
 			case BotOriginState::PendingClaim::Step::Wait:
 				m_zone_entry_retry.reset(app->Copy());
@@ -1407,6 +1445,7 @@ void Client::Handle_Connect_OP_ZoneEntry(const EQApplicationPacket *app)
 				BOTORIGIN_HOOK(LogInfo("BOTORIGIN_HOOK claim of char [{}] [{}] is pending (session {})", character_id, cze->char_name, auth_origin_session);)
 				return;
 			case BotOriginState::PendingClaim::Step::Proceed:
+				EntryStep("claim done");
 				break;
 			default:
 				LogError("Client [{}] ({}) is not let into the zone: bot_origin_state claim failed (session {}, status {})", cze->char_name, character_id, auth_origin_session, static_cast<int>(status));
@@ -1519,6 +1558,7 @@ void Client::Handle_Connect_OP_ZoneEntry(const EQApplicationPacket *app)
 	// item loss will occur when they use the 'empty' slots, if this is not done
 	m_inv.SetGMInventory(true);
 	loaditems = database.GetInventory(this); /* Load Character Inventory */
+	EntryStep("inventory");
 	database.LoadCharacterBandolier(cid, &m_pp); /* Load Character Bandolier */
 	database.LoadCharacterBindPoint(cid, &m_pp); /* Load Character Bind */
 	database.LoadCharacterMaterialColor(cid, &m_pp); /* Load Character Material */
@@ -1534,6 +1574,7 @@ void Client::Handle_Connect_OP_ZoneEntry(const EQApplicationPacket *app)
 	database.LoadCharacterTribute(this); /* Load CharacterTribute */
 	database.LoadCharacterEXPModifier(this); /* Load Character EXP Modifier */
 	database.LoadCharacterTitleSets(this); /* Load Character Title Sets */
+	EntryStep("character");
 
 	// this pattern is strange
 	// this is remnants of the old way of doing things
@@ -1804,6 +1845,7 @@ void Client::Handle_Connect_OP_ZoneEntry(const EQApplicationPacket *app)
 		database.botdb.LoadOwnerOptions(this);
 		// TODO: mod below function for loading spawned botgroups
 		Bot::LoadAndSpawnAllZonedBots(this);
+		EntryStep("bots");
 	}
 
 	// If we are the leader, force an update of our group AAs to other members in the zone, in case
@@ -1876,7 +1918,9 @@ void Client::Handle_Connect_OP_ZoneEntry(const EQApplicationPacket *app)
 	m_pp.entityid = GetID();
 	memcpy(outapp->pBuffer, &m_pp, outapp->size);
 	outapp->priority = 6;
+	EntryStep("profile built");
 	FastQueuePacket(&outapp);
+	EntryStep("OP_PlayerProfile");
 
 	if (m_pp.RestTimer) {
 		rest_timer.Start(m_pp.RestTimer * 1000);
@@ -1920,6 +1964,7 @@ void Client::Handle_Connect_OP_ZoneEntry(const EQApplicationPacket *app)
 	sze->player.spawn.z += 6;	//arbitrary lift, seems to help spawning under zone.
 	outapp->priority = 6;
 	FastQueuePacket(&outapp);
+	EntryStep("own spawn");
 
 	/* Zone Spawns Packet */
 	entity_list.SendZoneSpawnsBulk(this);
@@ -2040,6 +2085,8 @@ void Client::Handle_Connect_OP_ZoneEntry(const EQApplicationPacket *app)
 	SetAttackTimer();
 	conn_state = ZoneInfoSent;
 	zoneinpacket_timer.Start();
+	EntryStep("handler done");
+	EntryLog();
 	BOTORIGIN_HOOK(LogInfo("BOTORIGIN_HOOK zone entry of [{}] ({}): profile, spawn and zone info sent", GetCleanName(), character_id);)
 	return;
 }

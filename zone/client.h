@@ -80,6 +80,7 @@ namespace EQ
 #include <algorithm>
 #include "common/bot_origin_claim.h"
 #include <memory>
+#include <chrono>
 #include <deque>
 
 #define CLIENT_LD_TIMEOUT 30000 // length of time client stays in zone after LDing
@@ -2247,6 +2248,14 @@ private:
 	Timer m_zone_entry_retry_timer{100};
 	std::unique_ptr<EQApplicationPacket> m_zone_entry_retry; // the original OP_ZoneEntry (identity: its auth, its name)
 	void ClearZoneEntryClaim();
+	// op-zonetrace: the stamps of this connection in ms since it was accepted, written as one log line
+	std::chrono::system_clock::time_point m_entry_accepted = std::chrono::system_clock::now();
+	std::chrono::steady_clock::time_point m_entry_start = std::chrono::steady_clock::now();
+	std::string m_entry_name = "?";
+	std::string m_entry_steps;
+	bool m_entry_auth_failed = false;
+	void EntryStep(const std::string& step);
+	void EntryLog();
 public:
 	void ZoneEntryClaimTick();
 private:
