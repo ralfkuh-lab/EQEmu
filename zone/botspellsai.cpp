@@ -2776,7 +2776,8 @@ DBbotspells_Struct* ZoneDatabase::GetBotSpells(uint32 bot_spell_id)
 				entry.bucket_comparison = e.bucket_comparison;
 
 				// some spell types don't make much since to be priority 0, so fix that
-				if (!IsBotSpellTypeInnate(entry.type) && entry.priority == 0) {
+				// (not Pet: 0 is its best rank, as 1 it tied with the next pet and std::sort decided)
+				if (!IsBotSpellTypeInnate(entry.type) && entry.type != BotSpellTypes::Pet && entry.priority == 0) {
 					entry.priority = 1;
 				}
 
