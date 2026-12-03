@@ -2670,64 +2670,68 @@ void Group::RemoveClientsBots(Client* c) {
 				b->RemoveBotFromGroup(b, this);
 			}
 		}
-		else {
-			if (database.botdb.GetControllerID(botID) == c->CharacterID()) {
-				auto botName = database.botdb.GetBotNameByID(botID);
+		else if (database.botdb.GetControllerID(botID) == c->CharacterID()) {
+			RemoveOOZBot(botID);
+		}
+	}
+}
 
-				for (uint32 i = 0; i < MAX_GROUP_MEMBERS; i++) {
-					if (membername[i] == botName) {
-						members[i] = nullptr;
-						membername[i][0] = '\0';
-						memset(membername[i], 0, 64);
-						MemberRoles[i] = 0;
-						break;
-					}
-				}
+// op-deadbotcamp: a bot of this group that is not spawned (out of zone, or dead: Bot::Death zones it and keeps its row)
+// leaves the group by name - the client's /disband finds a member only by its spawn.
+void Group::RemoveOOZBot(uint32 botID) {
+	auto botName = database.botdb.GetBotNameByID(botID);
 
-				auto pack = new ServerPacket(ServerOP_GroupLeave, sizeof(ServerGroupLeave_Struct));
-				ServerGroupLeave_Struct* gl = (ServerGroupLeave_Struct*)pack->pBuffer;
-				gl->gid = GetID();
-				gl->zoneid = zone->GetZoneID();
-				gl->instance_id = zone->GetInstanceID();
-				strcpy(gl->member_name, botName.c_str());
-				worldserver.SendPacket(pack);
-				safe_delete(pack);
+	for (uint32 i = 0; i < MAX_GROUP_MEMBERS; i++) {
+		if (membername[i] == botName) {
+			members[i] = nullptr;
+			membername[i][0] = '\0';
+			memset(membername[i], 0, 64);
+			MemberRoles[i] = 0;
+			break;
+		}
+	}
 
-				auto outapp = new EQApplicationPacket(OP_GroupUpdate, sizeof(GroupJoin_Struct));
-				GroupJoin_Struct* gu = (GroupJoin_Struct*)outapp->pBuffer;
-				gu->action = groupActLeave;
-				strcpy(gu->membername, botName.c_str());
-				strcpy(gu->yourname, botName.c_str());
+	auto pack = new ServerPacket(ServerOP_GroupLeave, sizeof(ServerGroupLeave_Struct));
+	ServerGroupLeave_Struct* gl = (ServerGroupLeave_Struct*)pack->pBuffer;
+	gl->gid = GetID();
+	gl->zoneid = zone->GetZoneID();
+	gl->instance_id = zone->GetInstanceID();
+	strcpy(gl->member_name, botName.c_str());
+	worldserver.SendPacket(pack);
+	safe_delete(pack);
 
-				gu->leader_aas = LeaderAbilities;
+	auto outapp = new EQApplicationPacket(OP_GroupUpdate, sizeof(GroupJoin_Struct));
+	GroupJoin_Struct* gu = (GroupJoin_Struct*)outapp->pBuffer;
+	gu->action = groupActLeave;
+	strcpy(gu->membername, botName.c_str());
+	strcpy(gu->yourname, botName.c_str());
 
-				for (uint32 i = 0; i < MAX_GROUP_MEMBERS; i++) {
-					if (members[i] == nullptr) {
-						//if (DEBUG>=5) LogFile->write(EQEMuLog::Debug, "Group::DelMember() null member at slot %i", i);
-						continue;
-					}
+	gu->leader_aas = LeaderAbilities;
 
-					if (membername[i] != botName.c_str()) {
-						strcpy(gu->yourname, members[i]->GetCleanName());
+	for (uint32 i = 0; i < MAX_GROUP_MEMBERS; i++) {
+		if (members[i] == nullptr) {
+			//if (DEBUG>=5) LogFile->write(EQEMuLog::Debug, "Group::DelMember() null member at slot %i", i);
+			continue;
+		}
 
-						if (members[i]->IsClient()) {
-							members[i]->CastToClient()->QueuePacket(outapp);
-						}
-					}
-				}
+		if (membername[i] != botName.c_str()) {
+			strcpy(gu->yourname, members[i]->GetCleanName());
 
-				safe_delete(outapp);
-
-				DelMemberOOZ(botName.c_str());
-
-				GroupIdRepository::DeleteWhere(
-					database,
-					fmt::format(
-						"`bot_id` = {}",
-						botID
-					)
-				);
+			if (members[i]->IsClient()) {
+				members[i]->CastToClient()->QueuePacket(outapp);
 			}
 		}
 	}
+
+	safe_delete(outapp);
+
+	DelMemberOOZ(botName.c_str());
+
+	GroupIdRepository::DeleteWhere(
+		database,
+		fmt::format(
+			"`bot_id` = {}",
+			botID
+		)
+	);
 }

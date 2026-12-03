@@ -160,6 +160,7 @@ public:
 	void	AddToGroup(Mob* m);
 	static void	RemoveFromGroup(Mob* m);
 	void RemoveClientsBots(Client* c);
+	void RemoveOOZBot(uint32 botID);
 
 	void SetGroupMentor(int percent, char *name);
 	void ClearGroupMentor();

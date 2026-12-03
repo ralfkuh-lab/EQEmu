@@ -56,6 +56,29 @@ void bot_command_camp(Client *c, const Seperator *sep)
 		return;
 	}
 
+	// op-deadbotcamp: a bot of the caller's group that is not spawned (dead: Bot::Death zones it and keeps its row) cannot be
+	// camped and no /disband reaches it (the server finds a member by its spawn only) - it is taken out of the group by name.
+	// The group's leader or the bot's controller may; it is no camp or spawn, so no combat check stops it.
+	if (!strcasecmp(sep->arg[1], "byname") && sep->arg[2][0]) {
+		auto* g = c->GetGroup();
+		uint32 bot_id = 0;
+		uint8 bot_class = 0;
+		if (
+			g &&
+			database.botdb.LoadBotID(sep->arg[2], bot_id, bot_class) && bot_id &&
+			!entity_list.GetBotByBotID(bot_id) &&
+			(g->IsLeader(c) || database.botdb.GetControllerID(bot_id) == c->CharacterID())
+		) {
+			const auto rows = g->GetRawBotList();
+			if (std::find(rows.begin(), rows.end(), bot_id) != rows.end()) {
+				const auto bot_name = database.botdb.GetBotNameByID(bot_id);
+				g->RemoveOOZBot(bot_id);
+				c->Message(Chat::White, fmt::format("{} is not spawned: removed from your group.", bot_name).c_str());
+				return;
+			}
+		}
+	}
+
 	if (!Bot::CheckCampSpawnConditions(c)) {
 		return;
 	}
