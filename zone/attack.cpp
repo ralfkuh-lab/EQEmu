@@ -2108,20 +2108,7 @@ bool Client::Death(Mob* killer_mob, int64 damage, uint16 spell, EQ::skills::Skil
 		BuffFadeDetrimental();
 	}
 
-	// op-playerdeath: its linked bot cannot be called for a while either (m_origin_session: only with Bots:LinkedBotSharing)
-	if (
-		m_origin_session &&
-		RuleB(Bots, LinkedDeathRecovery) &&
-		!BotOriginState::RecordClientDeath(
-			database,
-			CharacterID(),
-			m_origin_session,
-			new_corpse ? new_corpse->GetCorpseDBID() : 0,
-			std::max(0, RuleI(Bots, LinkedDeathCallDelaySeconds))
-		)
-	) {
-		LogError("Client [{}] ({}): its death could not be recorded in bot_origin_state (session {})", GetCleanName(), CharacterID(), m_origin_session);
-	}
+	// op-deathlockrelog (Owner 2026-12-03): a death as a PLAYER never locks the linked bot; only a bot death sets dead_until
 
 	/*
 	Reset AA reuse timers that need to be, live-like this is only Lay on Hands

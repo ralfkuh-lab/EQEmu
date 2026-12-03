@@ -44,9 +44,11 @@ uint32_t Controller(Database& db, uint32_t character_id);
 //   - spawning, anywhere, once dead_until has passed (DeathAllow::Delay; Bots:LinkedDeathCallDelaySeconds after the death);
 //   - the origin logs in himself (AcquireClient clears the marker and dead_until; he stands at his bind point, see ReleaseBot).
 //     op-deathlockrelog (Owner 2026-12-03): a bot death's wait ends with that login; a player death's wait (no marker) stays.
-// op-playerdeath: a death of the origin as a PLAYER sets dead_until alone (RecordClientDeath; never death_corpse_id, whose corpse
+// op-playerdeath: a death of the origin as a PLAYER set dead_until alone (RecordClientDeath; never death_corpse_id, whose corpse
 // the login removes), an accepted rez of that corpse takes it back (LiftClientDeath). A dead_until without a marker blocks the
 // acquire like one with a marker; it goes with the first spawn after it (ConsumeDeath with corpse 0).
+// op-deathlockrelog (Owner 2026-12-03): Client::Death no longer calls RecordClientDeath - a player death never locks the bot.
+// The function stays for the harness; LiftClientDeath and the no-marker path only still end a wait written before that.
 // Whoever clears the marker also removes the corpse (DeleteDeathCorpse + the caller's depop broadcast).
 struct Death {
 	uint32_t corpse_id = 0;       // 0 = the bot is not dead
@@ -153,6 +155,7 @@ Outcome ResolveConsume(Database& db, uint32_t origin_id, uint64_t session, uint3
 // the same for the death variant of AcquireClient (internal; exposed for the tests)
 Outcome ResolveClientAcquire(Database& db, uint32_t origin_id, uint64_t session, uint32_t corpse_id);
 // The client that holds the row died as a player (corpse_id: its new corpse, 0 = it left none): dead_until = that death + delay.
+// No caller since op-deathlockrelog (a player death does not lock the bot); kept for the harness.
 bool RecordClientDeath(Database& db, uint32_t character_id, uint64_t session, uint32_t corpse_id, uint32_t delay);
 // It accepted the resurrection of corpse_id: dead_until goes, unless a later death than that corpse's set it. false = database error.
 bool LiftClientDeath(Database& db, uint32_t character_id, uint64_t session, uint32_t corpse_id, uint32_t delay);
