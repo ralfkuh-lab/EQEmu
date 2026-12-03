@@ -4445,7 +4445,7 @@ bool Bot::Spawn(Client* botCharacterOwner) {
 			saved && IsLinkedBot() && BotOriginState::Enabled() && RuleB(Bots, LinkedDeathRecovery) &&
 			!BotOriginState::ConsumeDeath(database, m_origin_character_id, m_origin_session, 0)
 		) {
-			// op-playerdeath: a dead_until without a marker (the origin died as a player, or logged in since) ends with this spawn
+			// op-playerdeath: a dead_until without a marker (the origin died as a player) ends with this spawn
 			LogError("Linked bot [{}]: the dead_until of origin [{}] could not be cleared, not spawned", GetCleanName(), m_origin_character_id);
 			GetBotOwner()->CastToClient()->Message(Chat::Red, fmt::format("{} cannot be spawned: its return from death could not be completed.", GetCleanName()).c_str());
 			return false;

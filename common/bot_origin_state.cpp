@@ -275,7 +275,7 @@ BotOriginState::Status BotOriginState::AcquireClient(Database& db, uint32_t char
 			t.Exec(fmt::format("DELETE FROM `character_corpses` WHERE `id` = {}", dead.corpse_id)) &&
 			t.Exec(fmt::format(
 				"UPDATE `bot_origin_state` SET `mode` = 'client', `controller_id` = {0}, `session_id` = {1}, `holder_id` = 0, `handoff_ready` = 1, "
-				"`death_corpse_id` = 0, `death_controller_id` = 0 WHERE `character_id` = {0} AND `mode` IN ('idle', 'client') AND `death_corpse_id` = {2}",
+				"`death_corpse_id` = 0, `death_controller_id` = 0, `dead_until` = 0 WHERE `character_id` = {0} AND `mode` IN ('idle', 'client') AND `death_corpse_id` = {2}",
 				character_id, session, dead.corpse_id), &n) && n == 1 &&
 			t.Commit();
 

@@ -42,8 +42,8 @@ uint32_t Controller(Database& db, uint32_t character_id);
 // acquire (a marker that changed in between can never be overtaken):
 //   - a normal resurrection of that corpse (DeathAllow::Corpse), only for the controller it was lent to;
 //   - spawning, anywhere, once dead_until has passed (DeathAllow::Delay; Bots:LinkedDeathCallDelaySeconds after the death);
-//   - the origin logs in himself (AcquireClient clears the marker; he stands at his bind point, see ReleaseBot). dead_until
-//     stays: a login and logout does not make his bot callable earlier.
+//   - the origin logs in himself (AcquireClient clears the marker and dead_until; he stands at his bind point, see ReleaseBot).
+//     op-deathlockrelog (Owner 2026-12-03): a bot death's wait ends with that login; a player death's wait (no marker) stays.
 // op-playerdeath: a death of the origin as a PLAYER sets dead_until alone (RecordClientDeath; never death_corpse_id, whose corpse
 // the login removes), an accepted rez of that corpse takes it back (LiftClientDeath). A dead_until without a marker blocks the
 // acquire like one with a marker; it goes with the first spawn after it (ConsumeDeath with corpse 0).
